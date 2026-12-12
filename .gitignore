@@ -1,0 +1,13 @@
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+.idea/
+*.iml
+*.kdbx
+*.kdbx.tmp
+*.kdbx.lock.write
+*.zip
+*.tar.gz
+*.apk
