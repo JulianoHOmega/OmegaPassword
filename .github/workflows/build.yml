@@ -1,0 +1,126 @@
+name: Build OmegaPassword
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CI: 'true'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: windows
+          - os: ubuntu-22.04
+            target: linux
+          - os: ubuntu-22.04
+            target: apk
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure Java 17 for Android
+        if: matrix.target == 'apk'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.35.7
+          cache: true
+
+      - name: Install Linux dependencies
+        if: matrix.target == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Generate Flutter platform scaffolding
+        shell: bash
+        run: flutter create --platforms=windows,linux,android --project-name omega_password --org br.com.omegasoftwarebr --no-pub .
+
+      - name: Apply OmegaPassword branding
+        run: python scripts/apply_branding.py
+
+      - name: Fetch dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze
+
+      - name: Test vault and user interface
+        # On Android and Linux jobs, tests execute on the Linux host.
+        run: flutter test
+
+      - name: Build Windows
+        if: matrix.target == 'windows'
+        run: flutter build windows --release
+
+      - name: Build Linux
+        if: matrix.target == 'linux'
+        run: flutter build linux --release
+
+      - name: Build Android APK
+        if: matrix.target == 'apk'
+        run: flutter build apk --release
+
+      - name: Package Windows
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          if (!(Test-Path build/windows/x64/runner/Release/OmegaPassword.exe)) { throw 'OmegaPassword.exe missing' }
+          Copy-Item LICENSE build/windows/x64/runner/Release/LICENSE.txt
+          Copy-Item THIRD_PARTY_NOTICES.md build/windows/x64/runner/Release/THIRD_PARTY_NOTICES.md
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath OmegaPassword-Windows.zip
+
+      - name: Package Linux
+        if: matrix.target == 'linux'
+        run: |
+          test -x build/linux/x64/release/bundle/OmegaPassword
+          cp LICENSE build/linux/x64/release/bundle/LICENSE.txt
+          cp THIRD_PARTY_NOTICES.md build/linux/x64/release/bundle/THIRD_PARTY_NOTICES.md
+          cp assets/branding/omega_icon.png build/linux/x64/release/bundle/OmegaPassword.png
+          tar -czf OmegaPassword-Linux.tar.gz -C build/linux/x64/release/bundle .
+
+      - name: Package Android
+        if: matrix.target == 'apk'
+        run: cp build/app/outputs/flutter-apk/app-release.apk OmegaPassword-Android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OmegaPassword-${{ matrix.target }}
+          path: |
+            OmegaPassword-Windows.zip
+            OmegaPassword-Linux.tar.gz
+            OmegaPassword-Android.apk
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OmegaPassword-*
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            OmegaPassword-Windows.zip
+            OmegaPassword-Linux.tar.gz
+            OmegaPassword-Android.apk
+          draft: true
+          prerelease: true
