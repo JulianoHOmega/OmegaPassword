@@ -775,12 +775,6 @@ class _HomeState extends State<Home> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 24),
-                const Text(
-                  'OmegaSoftwareBr',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.grey, fontSize: 12),
-                ),
               ],
             ),
           ),
