@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -53,6 +54,25 @@ class Vault {
     return Isolate.run(() => _decode(file, data, password));
   }
 
+  // O hash de 32 bytes é uma credencial equivalente à senha para KDBX.
+  // Só deve ser persistido cifrado por uma chave biométrica do dispositivo.
+  static Uint8List passwordHash(String password) =>
+      Uint8List.fromList(sha256.convert(utf8.encode(password)).bytes);
+
+  static Future<Vault> openWithPasswordHash(File file, Uint8List hash) async {
+    if (hash.length != 32) throw const VaultException('Credencial inválida.');
+    final data = await file.readAsBytes();
+    // KDBX usa SHA-256 dos componentes da chave composta. Uma chave de
+    // 32 bytes equivale ao componente SHA-256 da senha neste cofre.
+    return Isolate.run(() async {
+      final db = await KdbxDatabase.fromBytes(
+        data: data,
+        credentials: KdbxCredentials(keyData: hash),
+      );
+      return Vault._(file, db, sha256.convert(data));
+    });
+  }
+
   /// A cópia local Android só é persistida após autenticar o arquivo original.
   static Future<Vault> importCopy(
     File destination,
@@ -97,19 +117,128 @@ class Vault {
   static String field(KdbxEntry entry, String key) =>
       entry.fields[key]?.text ?? '';
 
-  KdbxEntry add(Map<String, String> values) {
-    final entry = database.createEntry(parent: database.root);
+  List<KdbxGroup> get groups {
+    final result = <KdbxGroup>[];
+    final bin = database.recycleBin;
+    void visit(KdbxGroup group) {
+      for (final child in group.groups) {
+        if (child.uuid == bin?.uuid) continue;
+        result.add(child);
+        visit(child);
+      }
+    }
+
+    visit(database.root);
+    return result;
+  }
+
+  KdbxGroup groupById(String? id) => groups.firstWhere(
+        (group) => group.uuid.string == id,
+        orElse: () => database.root,
+      );
+
+  String groupPath(KdbxGroup? group) {
+    final names = <String>[];
+    while (group != null && group.uuid != database.root.uuid) {
+      names.insert(0, group.name);
+      group = group.parent;
+    }
+    return names.isEmpty ? 'Sem categoria' : names.join(' › ');
+  }
+
+  KdbxGroup createGroup(String name, {KdbxGroup? parent}) =>
+      database.createGroup(parent: parent ?? database.root, name: name.trim());
+
+  void renameGroup(KdbxGroup group, String name) {
+    group.name = name.trim();
+    group.times.touch();
+  }
+
+  void removeEmptyGroup(KdbxGroup group) {
+    if (group == database.root ||
+        !groups.contains(group) ||
+        group.entries.isNotEmpty ||
+        group.groups.isNotEmpty) {
+      throw const VaultException('Só é possível excluir grupos vazios.');
+    }
+    database.move(item: group);
+  }
+
+  bool inGroup(KdbxEntry entry, KdbxGroup group) {
+    var parent = entry.parent;
+    while (parent != null) {
+      if (parent.uuid == group.uuid) return true;
+      parent = parent.parent;
+    }
+    return false;
+  }
+
+  static bool isFavorite(KdbxEntry entry) =>
+      (entry.tags ?? []).any((tag) => tag.toLowerCase() == 'favorite');
+
+  static void toggleFavorite(KdbxEntry entry) {
+    final tags = [...?entry.tags];
+    if (isFavorite(entry)) {
+      tags.removeWhere((tag) => tag.toLowerCase() == 'favorite');
+    } else {
+      tags.add('Favorite');
+    }
+    entry.tags = tags;
+    entry.times.touch();
+  }
+
+  List<KdbxEntry> findEntries(String query,
+      {KdbxGroup? group, bool favorites = false}) {
+    final term = query.trim().toLowerCase();
+    return entries.where((entry) {
+      // Uma busca digitada é global, independente do filtro de navegação.
+      if (term.isNotEmpty) {
+        return ['Title', 'UserName', 'URL', 'Notes'].any(
+              (key) => field(entry, key).toLowerCase().contains(term),
+            ) ||
+            groupPath(entry.parent).toLowerCase().contains(term);
+      }
+      return (!favorites || isFavorite(entry)) &&
+          (group == null || inGroup(entry, group));
+    }).toList();
+  }
+
+  KdbxEntry add(Map<String, String> values, {KdbxGroup? group}) {
+    final entry = database.createEntry(parent: group ?? database.root);
     update(entry, values);
     return entry;
   }
 
-  void update(KdbxEntry entry, Map<String, String> values) {
+  void update(KdbxEntry entry, Map<String, String> values, {KdbxGroup? group}) {
+    final previous = field(entry, 'Password');
+    if (previous.isNotEmpty && previous != (values['Password'] ?? '')) {
+      entry.pushHistory();
+    }
     for (final key in const ['Title', 'URL', 'UserName', 'Password', 'Notes']) {
       entry.fields[key] = KdbxTextField.fromText(
         text: values[key] ?? '',
         protected: key == 'Password',
       );
     }
+    if (group != null && entry.parent != group) {
+      database.move(item: entry, target: group);
+    }
+    entry.times.touch();
+  }
+
+  void restorePassword(KdbxEntry entry, KdbxEntry version) {
+    if (!entry.history.contains(version)) return;
+    final password = field(version, 'Password');
+    final current = field(entry, 'Password');
+    if (password.isEmpty || password == current) return;
+    if (current.isNotEmpty) entry.pushHistory();
+    entry.fields['Password'] =
+        KdbxTextField.fromText(text: password, protected: true);
+    entry.times.touch();
+  }
+
+  void clearHistory(KdbxEntry entry) {
+    entry.removeFromHistory(start: 0, end: entry.history.length);
     entry.times.touch();
   }
 
@@ -176,7 +305,7 @@ class Vault {
       if (expected == null
           ? await file.exists()
           : !await file.exists() ||
-                sha256.convert(await file.readAsBytes()) != expected) {
+              sha256.convert(await file.readAsBytes()) != expected) {
         throw const VaultException(
           'O arquivo foi alterado durante a gravação.',
         );

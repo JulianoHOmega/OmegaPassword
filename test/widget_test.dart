@@ -3,9 +3,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:omega_password/main.dart';
 
 void main() {
+  test('Links externos aceitam somente HTTP e HTTPS sem credenciais', () {
+    expect(websiteUri('example.com')?.scheme, 'https');
+    expect(websiteUri('https://example.com/account')?.host, 'example.com');
+    expect(websiteUri('http://example.com')?.scheme, 'http');
+    expect(websiteUri('javascript:alert(1)'), isNull);
+    expect(websiteUri('file:///tmp/test'), isNull);
+    expect(websiteUri('https://name:password@example.com'), isNull);
+    expect(websiteUri(''), isNull);
+  });
   testWidgets('Tela inicial e entrada de criação de cofre', (tester) async {
     await tester.pumpWidget(const OmegaPasswordApp());
     expect(find.text('Criar novo cofre'), findsOneWidget);
+    expect(find.textContaining('Versão de desenvolvimento'), findsNothing);
     expect(find.text('Abrir cofre existente'), findsOneWidget);
     await tester.tap(find.text('Criar novo cofre'));
     await tester.pumpAndSettle();

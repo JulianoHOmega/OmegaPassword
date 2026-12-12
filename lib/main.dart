@@ -7,6 +7,9 @@ import 'package:kpasslib/kpasslib.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'biometric_store.dart';
 
 import 'vault.dart';
 
@@ -132,6 +135,9 @@ class _HomeState extends State<Home> {
   bool _dirty = false;
   String _status = '';
   String _search = '';
+  String _filter = '';
+  bool _bioAvailable = false;
+  bool _bioEnrolled = false;
   final _searchController = TextEditingController();
 
   @override
@@ -217,7 +223,22 @@ class _HomeState extends State<Home> {
       _dirty = false;
       _search = '';
       _searchController.clear();
+      _filter = '';
+      _bioAvailable = false;
+      _bioEnrolled = false;
     });
+    _refreshBiometrics(vault);
+  }
+
+  Future<void> _refreshBiometrics(Vault vault) async {
+    final available = await BiometricStore.available();
+    final enrolled = await BiometricStore.enrolled(vault.file);
+    if (mounted && _vault == vault) {
+      setState(() {
+        _bioAvailable = available;
+        _bioEnrolled = enrolled;
+      });
+    }
   }
 
   Future<void> _create() async {
@@ -256,22 +277,84 @@ class _HomeState extends State<Home> {
     );
   }
 
-  Future<String?> _askPassword(String name) => showDialog<String>(
-        context: context,
-        builder: (_) => PasswordDialog(name: name),
-      );
+  Future<String?> _askPassword(String name,
+      {bool confirmBiometric = false}) async {
+    final request = await showDialog<UnlockRequest>(
+      context: context,
+      builder: (_) =>
+          PasswordDialog(name: name, confirmBiometric: confirmBiometric),
+    );
+    return request?.password;
+  }
 
   Future<void> _openLocal(File file) async {
     if (_busy) return;
-    final password = await _askPassword(p.basename(file.path));
-    if (password == null || !mounted) return;
-    await _perform(
-      'Desbloqueando cofre…',
-      () async {
-        _unlocked(await Vault.open(file, password));
-      },
-      'Não foi possível abrir o cofre. Senha incorreta, arquivo inválido ou formato não suportado.',
+    final biometric =
+        await BiometricStore.available() && await BiometricStore.enrolled(file);
+    if (!mounted) return;
+    final request = await showDialog<UnlockRequest>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PasswordDialog(
+        name: p.basename(file.path),
+        onBiometric: biometric ? () => BiometricStore.unlock(file) : null,
+      ),
     );
+    if (request == null) return;
+    final hash = request.biometricHash;
+    try {
+      if (!mounted) return;
+      await _perform(
+        'Desbloqueando cofre…',
+        () async {
+          _unlocked(hash == null
+              ? await Vault.open(file, request.password!)
+              : await Vault.openWithPasswordHash(file, hash));
+        },
+        hash == null
+            ? 'Não foi possível abrir o cofre. Senha incorreta, arquivo inválido ou formato não suportado.'
+            : 'Não foi possível abrir com biometria. Use a senha mestra e reconfigure a biometria.',
+      );
+    } finally {
+      hash?.fillRange(0, hash.length, 0);
+    }
+  }
+
+  Future<void> _manageBiometrics() async {
+    final vault = _vault;
+    if (vault == null || _busy || _dirty) return;
+    if (_bioEnrolled) {
+      if (!await _confirm(
+          'Desativar biometria?',
+          'Apenas a credencial biométrica deste dispositivo será removida. Seu cofre e sua senha mestra serão preservados.',
+          'Desativar')) {
+        return;
+      }
+      if (!mounted || _vault != vault) return;
+      await _perform('Desativando biometria…', () async {
+        await BiometricStore.disable(vault.file);
+        await _refreshBiometrics(vault);
+        _message('Desbloqueio por biometria desativado.');
+      }, 'Não foi possível desativar a biometria.');
+      return;
+    }
+    if (!_bioAvailable) return;
+    final password =
+        await _askPassword(p.basename(vault.file.path), confirmBiometric: true);
+    if (password == null || !mounted || _vault != vault) return;
+    await _perform('Configurando biometria…', () async {
+      // Confirma a senha mestra com o arquivo salvo antes de autorizar o dispositivo.
+      await vault.encryptedBytes();
+      await Vault.open(vault.file, password);
+      final hash = Vault.passwordHash(password);
+      try {
+        await BiometricStore.enroll(vault.file, hash);
+      } finally {
+        hash.fillRange(0, hash.length, 0);
+      }
+      await _refreshBiometrics(vault);
+      _message('Desbloqueio por biometria ativado neste dispositivo.');
+    }, 'Não foi possível ativar. Confira a senha mestra e a biometria forte do dispositivo.');
   }
 
   Future<void> _chooseVault() async {
@@ -346,14 +429,19 @@ class _HomeState extends State<Home> {
     if (_busy || vault == null) return;
     final values = await showDialog<Map<String, String>>(
       context: context,
-      builder: (_) => EntryDialog(entry: entry),
+      builder: (_) => EntryDialog(
+        entry: entry,
+        vault: vault,
+        initialGroup: entry?.parent ?? vault.groupById(_filter),
+      ),
     );
     if (values == null || !mounted || _vault != vault) return;
     setState(() {
       if (entry == null) {
-        vault.add(values);
+        vault.add(values, group: vault.groupById(values['__omegaGroup']));
       } else {
-        vault.update(entry, values);
+        vault.update(entry, values,
+            group: vault.groupById(values['__omegaGroup']));
       }
       _dirty = true;
     });
@@ -415,6 +503,9 @@ class _HomeState extends State<Home> {
     setState(() {
       _vault = null;
       _dirty = false;
+      _filter = '';
+      _bioAvailable = false;
+      _bioEnrolled = false;
       _searchController.clear();
       _search = '';
     });
@@ -460,8 +551,158 @@ class _HomeState extends State<Home> {
 
   Future<void> _details(KdbxEntry entry) => showDialog<void>(
         context: context,
-        builder: (_) => EntryDetailsDialog(entry: entry, onCopy: _copy),
+        builder: (_) => EntryDetailsDialog(
+            entry: entry, onCopy: _copy, onOpenUrl: _openUrl),
       );
+
+  Future<bool> _confirm(String title, String message, String action) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(message),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancelar')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(action)),
+          ],
+        ),
+      ) ==
+      true;
+
+  Future<void> _openUrl(String value) async {
+    final uri = websiteUri(value);
+    if (uri == null) {
+      _message('Informe um endereço HTTP ou HTTPS válido.');
+      return;
+    }
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        _message('Não foi possível abrir o navegador.');
+      }
+    } catch (_) {
+      _message('Não foi possível abrir o navegador.');
+    }
+  }
+
+  Future<void> _favorite(KdbxEntry entry) async {
+    if (_busy || _vault == null) return;
+    setState(() {
+      Vault.toggleFavorite(entry);
+      _dirty = true;
+    });
+    await _save();
+  }
+
+  Future<void> _manageGroup(String action) async {
+    final vault = _vault;
+    if (vault == null || _busy) return;
+    final selected = vault.groupById(_filter);
+    if (action == 'delete') {
+      if (selected == vault.database.root) return;
+      if (selected.entries.isNotEmpty || selected.groups.isNotEmpty) {
+        _message(
+            'Mova ou exclua os registros e subgrupos antes de excluir este grupo.');
+        return;
+      }
+      if (!await _confirm(
+          'Excluir grupo vazio?', 'Excluir “${selected.name}”?', 'Excluir')) {
+        return;
+      }
+      if (!mounted || _vault != vault) return;
+      setState(() {
+        vault.removeEmptyGroup(selected);
+        _filter = '';
+        _dirty = true;
+      });
+      await _save();
+      return;
+    }
+    final parent = action == 'category' ? vault.database.root : selected;
+    if (action == 'rename' && selected == vault.database.root) return;
+    final controller =
+        TextEditingController(text: action == 'rename' ? selected.name : '');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(action == 'rename'
+            ? 'Renomear'
+            : action == 'category'
+                ? 'Nova categoria'
+                : 'Novo grupo / subgrupo'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 100,
+          decoration: const InputDecoration(labelText: 'Nome'),
+          onSubmitted: (value) => Navigator.pop(context, value.trim()),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancelar')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, controller.text.trim()),
+              child: const Text('Salvar')),
+        ],
+      ),
+    );
+    // Aguarde o fechamento visual da rota antes de descartar o controlador.
+    Future<void>.delayed(const Duration(milliseconds: 350), controller.dispose);
+    if (name == null || name.isEmpty || !mounted || _vault != vault) return;
+    setState(() {
+      if (action == 'rename') {
+        vault.renameGroup(selected, name);
+      } else {
+        _filter = vault.createGroup(name, parent: parent).uuid.string;
+      }
+      _searchController.clear();
+      _search = '';
+      _dirty = true;
+    });
+    await _save();
+  }
+
+  Future<void> _history(KdbxEntry entry) async {
+    final vault = _vault;
+    if (vault == null || _busy) return;
+    final action = await showDialog<Object>(
+      context: context,
+      builder: (_) => PasswordHistoryDialog(entry: entry, onCopy: _copy),
+    );
+    if (action == null || !mounted || _vault != vault) return;
+    if (action == 'clear') {
+      if (!await _confirm(
+          'Limpar histórico?',
+          'Todas as versões anteriores deste registro serão removidas do cofre atual. Cópias antigas do arquivo não serão alteradas.',
+          'Limpar')) {
+        return;
+      }
+      if (!mounted || _vault != vault) return;
+      setState(() {
+        vault.clearHistory(entry);
+        _dirty = true;
+      });
+    } else if (action is KdbxEntry) {
+      if (!await _confirm(
+          'Restaurar senha?',
+          'A senha anterior substituirá a atual. A senha atual será mantida no histórico.',
+          'Restaurar')) {
+        return;
+      }
+      if (!mounted || _vault != vault) return;
+      setState(() {
+        vault.restorePassword(entry, action);
+        _dirty = true;
+      });
+    } else {
+      return;
+    }
+    await _save();
+  }
 
   Widget _welcome() => Center(
         child: SingleChildScrollView(
@@ -536,7 +777,7 @@ class _HomeState extends State<Home> {
                 ],
                 const SizedBox(height: 24),
                 const Text(
-                  'OmegaSoftwareBr  •  Versão de desenvolvimento 0.1.0',
+                  'OmegaSoftwareBr',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.grey, fontSize: 12),
                 ),
@@ -549,18 +790,14 @@ class _HomeState extends State<Home> {
   Widget _records(Vault vault) {
     final entries = vault.entries;
     final query = _search.trim().toLowerCase();
-    final visible = entries
-        .where(
-          (entry) =>
-              query.isEmpty ||
-              ['Title', 'UserName', 'URL'].any(
-                (key) => Vault.field(entry, key).toLowerCase().contains(query),
-              ),
-        )
-        .toList()
-      ..sort(
-        (a, b) => _title(a).toLowerCase().compareTo(_title(b).toLowerCase()),
-      );
+    final selected = vault.groupById(_filter);
+    final isGroup = selected != vault.database.root;
+    final visible = vault.findEntries(
+      query,
+      group: isGroup ? selected : null,
+      favorites: _filter == '@favorites',
+    )..sort(
+        (a, b) => _title(a).toLowerCase().compareTo(_title(b).toLowerCase()));
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1050),
@@ -599,6 +836,16 @@ class _HomeState extends State<Home> {
                           ],
                         ),
                       ),
+                      if (_bioAvailable || _bioEnrolled)
+                        IconButton(
+                          tooltip: _bioEnrolled
+                              ? 'Desativar biometria'
+                              : 'Ativar biometria',
+                          onPressed: _busy || _dirty ? null : _manageBiometrics,
+                          icon: Icon(Icons.fingerprint,
+                              color:
+                                  _bioEnrolled ? Colors.greenAccent : silver),
+                        ),
                       IconButton(
                         tooltip: 'Exportar cópia KDBX',
                         onPressed: _busy || _dirty ? null : _export,
@@ -639,7 +886,7 @@ class _HomeState extends State<Home> {
                     enabled: !_busy,
                     decoration: const InputDecoration(
                       prefixIcon: Icon(Icons.search),
-                      hintText: 'Pesquisar registros',
+                      hintText: 'Pesquisa global',
                       isDense: true,
                     ),
                     onChanged: (value) => setState(() => _search = value),
@@ -663,6 +910,69 @@ class _HomeState extends State<Home> {
                         );
                 },
               ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      key: ValueKey(_filter),
+                      initialValue: _filter,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                          labelText: 'Categorias e grupos', isDense: true),
+                      items: [
+                        const DropdownMenuItem(
+                            value: '', child: Text('Todos os registros')),
+                        const DropdownMenuItem(
+                            value: '@favorites', child: Text('★ Favoritos')),
+                        for (final group in vault.groups)
+                          DropdownMenuItem(
+                            value: group.uuid.string,
+                            child: Text(vault.groupPath(group),
+                                overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: _busy
+                          ? null
+                          : (value) => setState(() {
+                                _filter = value ?? '';
+                                _search = '';
+                                _searchController.clear();
+                              }),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  PopupMenuButton<String>(
+                    enabled: !_busy,
+                    tooltip: 'Gerenciar categorias e grupos',
+                    icon: const Icon(Icons.create_new_folder_outlined,
+                        color: silver),
+                    onSelected: _manageGroup,
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                          value: 'category', child: Text('Nova categoria')),
+                      PopupMenuItem(
+                          value: 'child',
+                          enabled: isGroup,
+                          child: const Text('Novo grupo / subgrupo')),
+                      PopupMenuItem(
+                          value: 'rename',
+                          enabled: isGroup,
+                          child: const Text('Renomear')),
+                      PopupMenuItem(
+                          value: 'delete',
+                          enabled: isGroup,
+                          child: const Text('Excluir grupo vazio')),
+                    ],
+                  ),
+                ],
+              ),
+              if (query.isNotEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text('Pesquisando em todo o cofre',
+                      style: TextStyle(fontSize: 12)),
+                ),
               const SizedBox(height: 12),
               Expanded(
                 child: visible.isEmpty
@@ -714,61 +1024,119 @@ class _HomeState extends State<Home> {
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
-                              subtitle: Text(
-                                [user, url]
-                                    .where((value) => value.isNotEmpty)
-                                    .join(' • '),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+                              subtitle: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    [user, vault.groupPath(entry.parent)]
+                                        .where((value) => value.isNotEmpty)
+                                        .join(' • '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  if (url.isNotEmpty)
+                                    InkWell(
+                                      onTap: _busy || websiteUri(url) == null
+                                          ? null
+                                          : () => _openUrl(url),
+                                      child: Text(
+                                        url,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: websiteUri(url) == null
+                                            ? null
+                                            : const TextStyle(
+                                                color: Colors.lightBlueAccent,
+                                                decoration:
+                                                    TextDecoration.underline,
+                                              ),
+                                      ),
+                                    ),
+                                ],
                               ),
                               onTap: _busy ? null : () => _details(entry),
-                              trailing: PopupMenuButton<String>(
-                                enabled: !_busy,
-                                tooltip: 'Opções do registro',
-                                onSelected: (option) {
-                                  switch (option) {
-                                    case 'view':
-                                      _details(entry);
-                                      break;
-                                    case 'edit':
-                                      _edit(entry);
-                                      break;
-                                    case 'copyUser':
-                                      _copy(user);
-                                      break;
-                                    case 'copyPassword':
-                                      _copy(Vault.field(entry, 'Password'));
-                                      break;
-                                    case 'delete':
-                                      _remove(entry);
-                                      break;
-                                  }
-                                },
-                                itemBuilder: (_) => [
-                                  const PopupMenuItem(
-                                    value: 'view',
-                                    child: Text('Visualizar'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: Vault.isFavorite(entry)
+                                        ? 'Remover dos favoritos'
+                                        : 'Adicionar aos favoritos',
+                                    color: Vault.isFavorite(entry)
+                                        ? Colors.amber
+                                        : silver,
+                                    icon: Icon(Vault.isFavorite(entry)
+                                        ? Icons.star
+                                        : Icons.star_border),
+                                    onPressed:
+                                        _busy ? null : () => _favorite(entry),
                                   ),
-                                  const PopupMenuItem(
-                                    value: 'edit',
-                                    child: Text('Editar'),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'copyUser',
-                                    enabled: user.isNotEmpty,
-                                    child: const Text('Copiar usuário'),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'copyPassword',
-                                    enabled: Vault.field(
-                                      entry,
-                                      'Password',
-                                    ).isNotEmpty,
-                                    child: const Text('Copiar senha'),
-                                  ),
-                                  const PopupMenuItem(
-                                    value: 'delete',
-                                    child: Text('Excluir'),
+                                  PopupMenuButton<String>(
+                                    enabled: !_busy,
+                                    tooltip: 'Opções do registro',
+                                    onSelected: (option) {
+                                      switch (option) {
+                                        case 'view':
+                                          _details(entry);
+                                          break;
+                                        case 'edit':
+                                          _edit(entry);
+                                          break;
+                                        case 'copyUser':
+                                          _copy(user);
+                                          break;
+                                        case 'copyPassword':
+                                          _copy(Vault.field(entry, 'Password'));
+                                          break;
+                                        case 'url':
+                                          _openUrl(url);
+                                          break;
+                                        case 'history':
+                                          _history(entry);
+                                          break;
+                                        case 'delete':
+                                          _remove(entry);
+                                          break;
+                                      }
+                                    },
+                                    itemBuilder: (_) => [
+                                      const PopupMenuItem(
+                                        value: 'view',
+                                        child: Text('Visualizar'),
+                                      ),
+                                      const PopupMenuItem(
+                                        value: 'edit',
+                                        child: Text('Editar'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'copyUser',
+                                        enabled: user.isNotEmpty,
+                                        child: const Text('Copiar usuário'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'copyPassword',
+                                        enabled: Vault.field(
+                                          entry,
+                                          'Password',
+                                        ).isNotEmpty,
+                                        child: const Text('Copiar senha'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'url',
+                                        enabled: websiteUri(url) != null,
+                                        child: const Text(
+                                            'Abrir site no navegador'),
+                                      ),
+                                      const PopupMenuItem(
+                                        value: 'history',
+                                        child: Text('Histórico de senhas'),
+                                      ),
+                                      const PopupMenuItem(
+                                        value: 'delete',
+                                        child: Text('Excluir'),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
@@ -954,9 +1322,21 @@ class _CreateVaultDialogState extends State<CreateVaultDialog> {
       );
 }
 
+class UnlockRequest {
+  const UnlockRequest({this.password, this.biometricHash});
+  final String? password;
+  final Uint8List? biometricHash;
+}
+
 class PasswordDialog extends StatefulWidget {
-  const PasswordDialog({super.key, required this.name});
+  const PasswordDialog(
+      {super.key,
+      required this.name,
+      this.onBiometric,
+      this.confirmBiometric = false});
   final String name;
+  final Future<Uint8List> Function()? onBiometric;
+  final bool confirmBiometric;
 
   @override
   State<PasswordDialog> createState() => _PasswordDialogState();
@@ -973,11 +1353,42 @@ class _PasswordDialogState extends State<PasswordDialog> {
     super.dispose();
   }
 
-  void _submit() => Navigator.pop(context, _password.text);
+  bool _authenticating = false;
+  String? _error;
+
+  void _submit() {
+    if (!_authenticating) {
+      Navigator.pop(context, UnlockRequest(password: _password.text));
+    }
+  }
+
+  Future<void> _biometric() async {
+    setState(() {
+      _authenticating = true;
+      _error = null;
+    });
+    try {
+      final hash = await widget.onBiometric!();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) {
+        hash.fillRange(0, hash.length, 0);
+        return;
+      }
+      Navigator.pop(context, UnlockRequest(biometricHash: hash));
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error = 'Biometria indisponível ou cancelada. Use a senha mestra.';
+          _authenticating = false;
+        });
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Desbloquear cofre'),
+        title: Text(widget.confirmBiometric
+            ? 'Confirmar senha mestra'
+            : 'Desbloquear cofre'),
         content: SizedBox(
           width: 400,
           child: SingleChildScrollView(
@@ -993,8 +1404,15 @@ class _PasswordDialogState extends State<PasswordDialog> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 18),
+                if (widget.confirmBiometric)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 12),
+                    child: Text(
+                        'A biometria será ativada apenas neste dispositivo. Continue guardando sua senha mestra.'),
+                  ),
                 TextField(
                   controller: _password,
+                  enabled: !_authenticating,
                   autofocus: true,
                   obscureText: _hidden,
                   enableSuggestions: false,
@@ -1013,16 +1431,30 @@ class _PasswordDialogState extends State<PasswordDialog> {
                     ),
                   ),
                 ),
+                if (widget.onBiometric != null) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _authenticating ? null : _biometric,
+                    icon: const Icon(Icons.fingerprint),
+                    label: const Text('Usar biometria'),
+                  ),
+                  if (_error != null)
+                    Text(_error!,
+                        style: const TextStyle(color: Colors.orangeAccent)),
+                ],
               ],
             ),
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: _authenticating ? null : () => Navigator.pop(context),
             child: const Text('Cancelar'),
           ),
-          FilledButton(onPressed: _submit, child: const Text('Desbloquear')),
+          FilledButton(
+              onPressed: _authenticating ? null : _submit,
+              child:
+                  Text(widget.confirmBiometric ? 'Confirmar' : 'Desbloquear')),
         ],
       );
 }
@@ -1036,8 +1468,10 @@ const fields = <String, String>{
 };
 
 class EntryDialog extends StatefulWidget {
-  const EntryDialog({super.key, this.entry});
+  const EntryDialog({super.key, this.entry, this.vault, this.initialGroup});
   final KdbxEntry? entry;
+  final Vault? vault;
+  final KdbxGroup? initialGroup;
 
   @override
   State<EntryDialog> createState() => _EntryDialogState();
@@ -1045,6 +1479,9 @@ class EntryDialog extends StatefulWidget {
 
 class _EntryDialogState extends State<EntryDialog> {
   final _form = GlobalKey<FormState>();
+  late String _groupId = widget.initialGroup?.uuid.string ??
+      widget.vault?.database.root.uuid.string ??
+      '';
   late final Map<String, TextEditingController> _controllers = {
     for (final key in fields.keys)
       key: TextEditingController(
@@ -1066,6 +1503,7 @@ class _EntryDialogState extends State<EntryDialog> {
     if (!_form.currentState!.validate()) return;
     Navigator.pop(context, <String, String>{
       for (final entry in _controllers.entries) entry.key: entry.value.text,
+      if (widget.vault != null) '__omegaGroup': _groupId,
     });
   }
 
@@ -1080,6 +1518,26 @@ class _EntryDialogState extends State<EntryDialog> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (widget.vault != null) ...[
+                    DropdownButtonFormField<String>(
+                      initialValue: _groupId,
+                      isExpanded: true,
+                      decoration:
+                          const InputDecoration(labelText: 'Categoria / grupo'),
+                      items: [
+                        DropdownMenuItem(
+                            value: widget.vault!.database.root.uuid.string,
+                            child: const Text('Sem categoria')),
+                        for (final group in widget.vault!.groups)
+                          DropdownMenuItem(
+                              value: group.uuid.string,
+                              child: Text(widget.vault!.groupPath(group),
+                                  overflow: TextOverflow.ellipsis)),
+                      ],
+                      onChanged: (value) => setState(() => _groupId = value!),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   for (final field in fields.entries) ...[
                     TextFormField(
                       controller: _controllers[field.key],
@@ -1137,9 +1595,11 @@ class EntryDetailsDialog extends StatefulWidget {
     super.key,
     required this.entry,
     required this.onCopy,
+    this.onOpenUrl,
   });
   final KdbxEntry entry;
   final Future<void> Function(String) onCopy;
+  final Future<void> Function(String)? onOpenUrl;
 
   @override
   State<EntryDetailsDialog> createState() => _EntryDetailsDialogState();
@@ -1187,13 +1647,23 @@ class _EntryDetailsDialogState extends State<EntryDetailsDialog> {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              value.isEmpty
-                  ? '—'
-                  : key == 'Password' && _hidden
-                      ? '••••••••••••'
-                      : value,
-            ),
+            child: key == 'URL' &&
+                    websiteUri(value) != null &&
+                    widget.onOpenUrl != null
+                ? InkWell(
+                    onTap: () => widget.onOpenUrl!(value),
+                    child: Text(value,
+                        style: const TextStyle(
+                            color: Colors.lightBlueAccent,
+                            decoration: TextDecoration.underline)),
+                  )
+                : Text(
+                    value.isEmpty
+                        ? '—'
+                        : key == 'Password' && _hidden
+                            ? '••••••••••••'
+                            : value,
+                  ),
           ),
           if (key == 'Password' && value.isNotEmpty)
             IconButton(
@@ -1213,6 +1683,124 @@ class _EntryDetailsDialogState extends State<EntryDetailsDialog> {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Apenas URLs da web; nunca inicia protocolos de sistema, arquivos ou scripts.
+Uri? websiteUri(String value) {
+  final text = value.trim();
+  if (text.isEmpty || text.contains(RegExp(r'\s')) || text.contains('\\')) {
+    return null;
+  }
+  var uri = Uri.tryParse(text);
+  if (uri == null) return null;
+  if (!uri.hasScheme) uri = Uri.tryParse('https://$text');
+  if (uri == null ||
+      !['http', 'https'].contains(uri.scheme.toLowerCase()) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+  return uri;
+}
+
+class PasswordHistoryDialog extends StatefulWidget {
+  const PasswordHistoryDialog(
+      {super.key, required this.entry, required this.onCopy});
+  final KdbxEntry entry;
+  final Future<void> Function(String) onCopy;
+
+  @override
+  State<PasswordHistoryDialog> createState() => _PasswordHistoryDialogState();
+}
+
+class _PasswordHistoryDialogState extends State<PasswordHistoryDialog> {
+  final _revealed = <KdbxEntry>{};
+
+  String _date(KdbxEntry entry) {
+    final time = entry.times.modification.time?.toLocal();
+    if (time == null) return 'Data não disponível';
+    String two(int part) => part.toString().padLeft(2, '0');
+    return '${two(time.day)}/${two(time.month)}/${time.year} às ${two(time.hour)}:${two(time.minute)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final versions = widget.entry.history.reversed
+        .where((entry) => Vault.field(entry, 'Password').isNotEmpty)
+        .toList();
+    return AlertDialog(
+      title: const Text('Histórico de senhas'),
+      content: SizedBox(
+        width: 500,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (versions.isEmpty)
+                const Text('Nenhuma senha anterior registrada.'),
+              for (final version in versions)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Versão de ${_date(version)}',
+                            style: const TextStyle(fontSize: 12)),
+                        Row(
+                          children: [
+                            Expanded(
+                                child: Text(_revealed.contains(version)
+                                    ? Vault.field(version, 'Password')
+                                    : '••••••••••••')),
+                            IconButton(
+                              tooltip: _revealed.contains(version)
+                                  ? 'Ocultar senha anterior'
+                                  : 'Mostrar senha anterior',
+                              icon: Icon(_revealed.contains(version)
+                                  ? Icons.visibility_off_outlined
+                                  : Icons.visibility_outlined),
+                              onPressed: () => setState(() =>
+                                  _revealed.contains(version)
+                                      ? _revealed.remove(version)
+                                      : _revealed.add(version)),
+                            ),
+                            IconButton(
+                              tooltip: 'Copiar senha anterior',
+                              icon: const Icon(Icons.copy_outlined),
+                              onPressed: () => widget
+                                  .onCopy(Vault.field(version, 'Password')),
+                            ),
+                          ],
+                        ),
+                        TextButton.icon(
+                          onPressed: Vault.field(version, 'Password') ==
+                                  Vault.field(widget.entry, 'Password')
+                              ? null
+                              : () => Navigator.pop(context, version),
+                          icon: const Icon(Icons.restore, size: 18),
+                          label: const Text('Restaurar senha'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        if (widget.entry.history.isNotEmpty)
+          TextButton(
+              onPressed: () => Navigator.pop(context, 'clear'),
+              child: const Text('Limpar histórico')),
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fechar')),
+      ],
     );
   }
 }

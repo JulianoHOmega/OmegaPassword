@@ -2,7 +2,7 @@
 
 OmegaPassword usa Flutter (BSD-3-Clause), kpasslib (MIT), file_picker (MIT),
 path_provider (BSD-3-Clause), window_manager (MIT), path (BSD-3-Clause) e
-crypto (BSD-3-Clause), além das dependências transitivas resolvidas pelo Dart.
+crypto (BSD-3-Clause), url_launcher (BSD-3-Clause), além das dependências transitivas resolvidas pelo Dart.
 As licenças incluídas pelos respectivos pacotes continuam aplicáveis.
 
 ## kpasslib 1.1.3

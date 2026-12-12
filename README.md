@@ -2,7 +2,7 @@
 
 **Gerenciador de senhas offline • OmegaSoftwareBr**
 
-Primeira versão de desenvolvimento (**0.1.0 — commit 01**), baseada na
+Versão em desenvolvimento, baseada na
 identidade visual e na estrutura multiplataforma do OmegaCollection.
 Interface em português, tema escuro com vermelho e prata, sem cadastro
 ou servidor. Não é uma versão final nem auditada: use dados fictícios
@@ -12,17 +12,39 @@ enquanto a segurança e a compatibilidade são validadas.
 
 - Criar e abrir cofres KDBX (senha mestra e confirmação na criação).
 - Guardar nome, site/URL, usuário, senha e observações.
-- Visualizar, editar, excluir e pesquisar registros.
+- Visualizar, editar, excluir e pesquisar globalmente por nome, usuário, URL,
+  observações e categorias, sem pesquisar senhas.
+- Categorias, grupos e subgrupos KDBX; mover registros e gerenciar grupos.
+- Favoritos gravados nas tags do KDBX.
+- Links HTTP e HTTPS clicáveis, abertos no navegador do sistema sob demanda.
+- Histórico KDBX de senhas anteriores, com visualização, cópia, restauração
+  e limpeza, disponível somente após desbloquear o cofre.
+- Biometria opcional no Android 11 ou superior, quando houver biometria forte
+  cadastrada e chave protegida por hardware com autenticação por operação.
 - Ocultar/revelar a senha, copiar usuário e senha.
 - Salvar cada modificação de forma criptografada e fechar/bloquear o cofre.
 - Exportar uma cópia KDBX; o arquivo é independente do dispositivo.
 - Identidade própria no executável Windows, janela/bundle Linux e APK/launcher Android.
 - Workflow GitHub Actions para os três sistemas.
 
-Não há biometria, arquivo-chave, TOTP, sincronização, extensões,
-bloqueio por inatividade ou restrições especiais de rede neste commit.
+Não há arquivo-chave, TOTP, sincronização, extensões,
+bloqueio por inatividade ou restrições especiais de rede nesta etapa.
 A senha mestra não é recuperável; preserve o arquivo e uma cópia segura.
 Não coloque cofres ou senhas reais no GitHub.
+
+## Biometria no Android
+
+Desbloqueie o cofre com a senha mestra e toque no ícone de digital no cabeçalho.
+Confirme a senha mestra e faça a autenticação biométrica do sistema. A ativação
+é individual por cofre e dispositivo. O desbloqueio segue disponível por senha
+mestra. A credencial equivalente à senha é cifrada com AES-GCM por uma chave
+Android Keystore que exige biometria forte para cada uso; não está no KDBX,
+não é enviada a servidor e não entra no backup do aplicativo. A chave deve
+ser protegida por hardware; o dispositivo pode recusar a ativação.
+Se a biometria for alterada/inutilizada, abra com a senha mestra, desative
+a biometria anterior e configure novamente. Windows, Linux e dispositivos
+Android incompatíveis continuam usando a senha mestra. A biometria não
+substitui a necessidade de guardar a senha mestra.
 
 ## Armazenamento
 

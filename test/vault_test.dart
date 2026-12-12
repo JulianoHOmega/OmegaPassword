@@ -25,7 +25,26 @@ void main() {
       final vault = await Vault.create(file, 'MinhasSenhas', password);
       expect(vault.entries, isEmpty);
 
-      final entry = vault.add(values);
+      final category = vault.createGroup('Contas');
+      final group = vault.createGroup('Serviços', parent: category);
+      final subgroup = vault.createGroup('E-mail', parent: group);
+      final empty = vault.createGroup('Vazio');
+      vault.renameGroup(empty, 'Excluir');
+      vault.removeEmptyGroup(empty);
+      final entry = vault.add(values, group: subgroup);
+      expect(vault.groupPath(entry.parent), 'Contas › Serviços › E-mail');
+      expect(vault.findEntries('', group: category), [entry]);
+      expect(vault.findEntries('observação', favorites: true), [entry]);
+      expect(vault.findEntries(secret), isEmpty);
+      expect(vault.findEntries('', favorites: true), isEmpty);
+      entry.tags = ['Importado'];
+      Vault.toggleFavorite(entry);
+      expect(Vault.isFavorite(entry), isTrue);
+      expect(entry.tags, contains('Importado'));
+      expect(vault.findEntries('', favorites: true), [entry]);
+      expect(() => vault.removeEmptyGroup(subgroup),
+          throwsA(isA<VaultException>()));
+      expect(entry.history, isEmpty);
       expect(Vault.field(entry, 'Password'), secret);
       await vault.save();
 
@@ -43,6 +62,13 @@ void main() {
       await Vault.writeCopy(copy, await vault.encryptedBytes());
       final reopened = await Vault.open(copy, password);
       expect(reopened.entries.length, 1);
+      expect(reopened.groupPath(reopened.entries.single.parent),
+          'Contas › Serviços › E-mail');
+      expect(reopened.groups.length, vault.groups.length);
+      expect(Vault.isFavorite(reopened.entries.single), isTrue);
+      expect(reopened.entries.single.tags, contains('Importado'));
+      reopened.update(reopened.entries.single, values);
+      expect(reopened.entries.single.history, isEmpty);
       for (final field in values.entries) {
         expect(Vault.field(reopened.entries.single, field.key), field.value);
       }
@@ -78,8 +104,35 @@ void main() {
         Vault.field(edited.entries.single, 'Password'),
         'Mudanca ficticia',
       );
-      edited.remove(edited.entries.single);
-      await edited.save();
+      expect(edited.entries.single.history.length, 1);
+      expect(Vault.field(edited.entries.single.history.single, 'Password'),
+          secret);
+      expect(latin1.decode(await copy.readAsBytes()).contains(secret), isFalse);
+
+      // A credencial cifrada pelo Android permite abrir um KDBX de senha única
+      // sem conhecer a senha original. A autenticação de hardware é nativa.
+      final hash = Vault.passwordHash(password);
+      final biometric = await Vault.openWithPasswordHash(copy, hash);
+      hash.fillRange(0, hash.length, 0);
+      final biometricEntry = biometric.entries.single;
+      expect(Vault.field(biometricEntry, 'Password'), 'Mudanca ficticia');
+      expect(biometricEntry.history.length, 1);
+      biometric.restorePassword(biometricEntry, biometricEntry.history.single);
+      expect(Vault.field(biometricEntry, 'Password'), secret);
+      expect(Vault.field(biometricEntry.history.last, 'Password'),
+          'Mudanca ficticia');
+      expect(Vault.field(biometricEntry, 'URL'), values['URL']);
+      await biometric.save();
+      final manual = await Vault.open(copy, password);
+      expect(Vault.field(manual.entries.single, 'Password'), secret);
+      expect(manual.entries.single.history.length, 2);
+      expect(Vault.isFavorite(manual.entries.single), isTrue);
+      manual.clearHistory(manual.entries.single);
+      expect(manual.entries.single.history, isEmpty);
+      Vault.toggleFavorite(manual.entries.single);
+      expect(manual.entries.single.tags, ['Importado']);
+      manual.remove(manual.entries.single);
+      await manual.save();
       expect((await Vault.open(copy, password)).entries, isEmpty);
 
       // Nenhuma sobrescrita de um nome já existente durante a criação de cópias.
