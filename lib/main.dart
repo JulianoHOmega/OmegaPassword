@@ -996,6 +996,7 @@ class _HomeState extends State<Home> {
                       PopupMenuItem(value:'up',child:Text('Mover para cima')),
                       PopupMenuItem(value:'down',child:Text('Mover para baixo')),
                       PopupMenuItem(value:'delete',child:Text('Excluir')),
+                      PopupMenuItem(value: 'history',child: Text('Histórico de senhas'),),
                     ]),
                   ]),
                 ));
