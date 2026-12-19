@@ -545,6 +545,44 @@ class _HomeState extends State<Home> {
     _message('Copiado para a área de transferência.');
   }
 
+  Future<void> _history(KdbxEntry entry) async {
+    final vault = _vault;
+    if (vault == null || _busy) return;
+    final action = await showDialog<Object>(
+      context: context,
+      builder: (_) => PasswordHistoryDialog(entry: entry, onCopy: _copy),
+    );
+    if (action == null || !mounted || _vault != vault) return;
+    if (action == 'clear') {
+      if (!await _confirm(
+          'Limpar histórico?',
+          'Todas as versões anteriores deste registro serão removidas do cofre atual. Cópias antigas do arquivo não serão alteradas.',
+          'Limpar')) {
+        return;
+      }
+      if (!mounted || _vault != vault) return;
+      setState(() {
+        vault.clearHistory(entry);
+        _dirty = true;
+      });
+    } else if (action is KdbxEntry) {
+      if (!await _confirm(
+          'Restaurar senha?',
+          'A senha anterior substituirá a atual. A senha atual será mantida no histórico.',
+          'Restaurar')) {
+        return;
+      }
+      if (!mounted || _vault != vault) return;
+      setState(() {
+        vault.restorePassword(entry, action);
+        _dirty = true;
+      });
+    } else {
+      return;
+    }
+    await _save();
+  }
+  
   String _title(KdbxEntry entry) {
     final title = Vault.field(entry, 'Title').trim();
     return title.isEmpty ? 'Sem título' : title;
@@ -865,6 +903,7 @@ class _HomeState extends State<Home> {
                 PopupMenuItem(value:'child',child:Text('Novo subgrupo')),
                 PopupMenuItem(value:'rename',child:Text('Renomear grupo')),
                 PopupMenuItem(value:'delete',child:Text('Excluir grupo e conteúdo')),
+                PopupMenuItem(value: 'history',child: Text('Histórico de senhas'),),
               ]),
             ])),
             LayoutBuilder(builder:(context,limits){
