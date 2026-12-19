@@ -941,7 +941,7 @@ class _HomeState extends State<Home> {
                 return Card(key:ValueKey(entry.uuid.string),child:ListTile(
                   leading:_selected.isNotEmpty ? Checkbox(value:checked,onChanged:(v)=>setState(()=>v==true?_selected.add(entry.uuid.string):_selected.remove(entry.uuid.string))) : const CircleAvatar(backgroundColor:Color(0xFF49141C),foregroundColor:Color(0xFFFF5858),child:Icon(Icons.vpn_key_outlined)),
                   title:Text(_title(entry),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.bold)),
-                  subtitle:Text([user,url].where((s)=>s.isNotEmpty).join(' • '),maxLines:1,overflow:TextOverflow.ellipsis),
+                  subtitle:Text([url,user].where((s)=>s.isNotEmpty).join(' • '),maxLines:1,overflow:TextOverflow.ellipsis),
                   onLongPress:()=>setState(()=>_selected.add(entry.uuid.string)),
                   onTap:()=>_selected.isNotEmpty?setState(()=>checked?_selected.remove(entry.uuid.string):_selected.add(entry.uuid.string)):_details(entry),
                   trailing:Row(mainAxisSize:MainAxisSize.min,children:[
