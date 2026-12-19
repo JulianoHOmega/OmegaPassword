@@ -136,6 +136,7 @@ class _HomeState extends State<Home> {
   String _status = '';
   String _search = '';
   String _filter = '';
+  final Set<String> _selected = <String>{};
   bool _bioAvailable = false;
   bool _bioEnrolled = false;
   final _searchController = TextEditingController();
@@ -781,366 +782,180 @@ class _HomeState extends State<Home> {
         ),
       );
 
-  Widget _records(Vault vault) {
-    final entries = vault.entries;
-    final query = _search.trim().toLowerCase();
-    final selected = vault.groupById(_filter);
-    final isGroup = selected != vault.database.root;
-    final visible = vault.findEntries(
-      query,
-      group: isGroup ? selected : null,
-      favorites: _filter == '@favorites',
-    )..sort(
-        (a, b) => _title(a).toLowerCase().compareTo(_title(b).toLowerCase()));
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1050),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Card(
-                margin: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.lock_open, color: red, size: 30),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              p.basename(vault.file.path),
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 17,
-                              ),
-                            ),
-                            Text(
-                              '${entries.length} ${entries.length == 1 ? 'registro' : 'registros'} • Cofre desbloqueado',
-                              style: const TextStyle(
-                                color: silver,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_bioAvailable || _bioEnrolled)
-                        IconButton(
-                          tooltip: _bioEnrolled
-                              ? 'Desativar biometria'
-                              : 'Ativar biometria',
-                          onPressed: _busy || _dirty ? null : _manageBiometrics,
-                          icon: Icon(Icons.fingerprint,
-                              color:
-                                  _bioEnrolled ? Colors.greenAccent : silver),
-                        ),
-                      IconButton(
-                        tooltip: 'Exportar cópia KDBX',
-                        onPressed: _busy || _dirty ? null : _export,
-                        icon: const Icon(Icons.file_download_outlined),
-                      ),
-                      IconButton(
-                        tooltip: 'Bloquear e fechar cofre',
-                        onPressed: _busy ? null : _lock,
-                        icon: const Icon(Icons.lock_outline, color: red),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (_dirty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Alterações não salvas',
-                          style: TextStyle(color: Colors.orangeAccent),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: _busy ? null : _save,
-                        child: const Text('Salvar novamente'),
-                      ),
-                    ],
-                  ),
-                ),
-              const SizedBox(height: 14),
-              LayoutBuilder(
-                builder: (context, limits) {
-                  final search = TextField(
-                    controller: _searchController,
-                    enabled: !_busy,
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      hintText: 'Pesquisa global',
-                      isDense: true,
-                    ),
-                    onChanged: (value) => setState(() => _search = value),
-                  );
-                  final add = FilledButton.icon(
-                    icon: const Icon(Icons.add),
-                    onPressed: _busy ? null : () => _edit(),
-                    label: const Text('Novo registro'),
-                  );
-                  return limits.maxWidth < 520
-                      ? Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [search, const SizedBox(height: 10), add],
-                        )
-                      : Row(
-                          children: [
-                            Expanded(child: search),
-                            const SizedBox(width: 12),
-                            add,
-                          ],
-                        );
-                },
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      key: ValueKey(_filter),
-                      initialValue: _filter,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                          labelText: 'Categorias e grupos', isDense: true),
-                      items: [
-                        const DropdownMenuItem(
-                            value: '', child: Text('Todos os registros')),
-                        const DropdownMenuItem(
-                            value: '@favorites', child: Text('★ Favoritos')),
-                        for (final group in vault.groups)
-                          DropdownMenuItem(
-                            value: group.uuid.string,
-                            child: Text(vault.groupPath(group),
-                                overflow: TextOverflow.ellipsis),
-                          ),
-                      ],
-                      onChanged: _busy
-                          ? null
-                          : (value) => setState(() {
-                                _filter = value ?? '';
-                                _search = '';
-                                _searchController.clear();
-                              }),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  PopupMenuButton<String>(
-                    enabled: !_busy,
-                    tooltip: 'Gerenciar categorias e grupos',
-                    icon: const Icon(Icons.create_new_folder_outlined,
-                        color: silver),
-                    onSelected: _manageGroup,
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(
-                          value: 'category', child: Text('Nova categoria')),
-                      PopupMenuItem(
-                          value: 'child',
-                          enabled: isGroup,
-                          child: const Text('Novo grupo / subgrupo')),
-                      PopupMenuItem(
-                          value: 'rename',
-                          enabled: isGroup,
-                          child: const Text('Renomear')),
-                      PopupMenuItem(
-                          value: 'delete',
-                          enabled: isGroup,
-                          child: const Text('Excluir grupo vazio')),
-                    ],
-                  ),
-                ],
-              ),
-              if (query.isNotEmpty)
-                const Padding(
-                  padding: EdgeInsets.only(top: 6),
-                  child: Text('Pesquisando em todo o cofre',
-                      style: TextStyle(fontSize: 12)),
-                ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: visible.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              entries.isEmpty
-                                  ? Icons.key_outlined
-                                  : Icons.search_off,
-                              size: 48,
-                              color: silver.withValues(alpha: .6),
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              entries.isEmpty
-                                  ? 'Seu cofre está vazio.'
-                                  : 'Nenhum registro encontrado.',
-                            ),
-                            if (entries.isEmpty)
-                              const Text(
-                                'Adicione seu primeiro registro.',
-                                style: TextStyle(color: Colors.grey),
-                              ),
-                          ],
-                        ),
-                      )
-                    : ListView.builder(
-                        itemCount: visible.length,
-                        padding: const EdgeInsets.only(bottom: 16),
-                        itemBuilder: (context, index) {
-                          final entry = visible[index];
-                          final user = Vault.field(entry, 'UserName');
-                          final url = Vault.field(entry, 'URL');
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            child: ListTile(
-                              leading: const CircleAvatar(
-                                backgroundColor: Color(0xFF49141C),
-                                foregroundColor: Color(0xFFFF5858),
-                                child: Icon(Icons.vpn_key_outlined),
-                              ),
-                              title: Text(
-                                _title(entry),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              subtitle: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    [user, vault.groupPath(entry.parent)]
-                                        .where((value) => value.isNotEmpty)
-                                        .join(' • '),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  if (url.isNotEmpty)
-                                    InkWell(
-                                      onTap: _busy || websiteUri(url) == null
-                                          ? null
-                                          : () => _openUrl(url),
-                                      child: Text(
-                                        url,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: websiteUri(url) == null
-                                            ? null
-                                            : const TextStyle(
-                                                color: Colors.lightBlueAccent,
-                                                decoration:
-                                                    TextDecoration.underline,
-                                              ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              onTap: _busy ? null : () => _details(entry),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: Vault.isFavorite(entry)
-                                        ? 'Remover dos favoritos'
-                                        : 'Adicionar aos favoritos',
-                                    color: Vault.isFavorite(entry)
-                                        ? Colors.amber
-                                        : silver,
-                                    icon: Icon(Vault.isFavorite(entry)
-                                        ? Icons.star
-                                        : Icons.star_border),
-                                    onPressed:
-                                        _busy ? null : () => _favorite(entry),
-                                  ),
-                                  PopupMenuButton<String>(
-                                    enabled: !_busy,
-                                    tooltip: 'Opções do registro',
-                                    onSelected: (option) {
-                                      switch (option) {
-                                        case 'view':
-                                          _details(entry);
-                                          break;
-                                        case 'edit':
-                                          _edit(entry);
-                                          break;
-                                        case 'copyUser':
-                                          _copy(user);
-                                          break;
-                                        case 'copyPassword':
-                                          _copy(Vault.field(entry, 'Password'));
-                                          break;
-                                        case 'url':
-                                          _openUrl(url);
-                                          break;
-                                        case 'history':
-                                          _history(entry);
-                                          break;
-                                        case 'delete':
-                                          _remove(entry);
-                                          break;
-                                      }
-                                    },
-                                    itemBuilder: (_) => [
-                                      const PopupMenuItem(
-                                        value: 'view',
-                                        child: Text('Visualizar'),
-                                      ),
-                                      const PopupMenuItem(
-                                        value: 'edit',
-                                        child: Text('Editar'),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'copyUser',
-                                        enabled: user.isNotEmpty,
-                                        child: const Text('Copiar usuário'),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'copyPassword',
-                                        enabled: Vault.field(
-                                          entry,
-                                          'Password',
-                                        ).isNotEmpty,
-                                        child: const Text('Copiar senha'),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'url',
-                                        enabled: websiteUri(url) != null,
-                                        child: const Text(
-                                            'Abrir site no navegador'),
-                                      ),
-                                      const PopupMenuItem(
-                                        value: 'history',
-                                        child: Text('Histórico de senhas'),
-                                      ),
-                                      const PopupMenuItem(
-                                        value: 'delete',
-                                        child: Text('Excluir'),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-              ),
+
+  Future<KdbxGroup?> _chooseTarget(Vault vault) async {
+    String target = '';
+    return showDialog<KdbxGroup>(
+      context: context,
+      builder: (context) => StatefulBuilder(builder: (context, setDialog) =>
+        AlertDialog(
+          title: const Text('Destino'),
+          content: DropdownButtonFormField<String>(
+            initialValue: target,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Grupo'),
+            items: [
+              const DropdownMenuItem(value: '', child: Text('Sem grupo')),
+              for (final g in vault.groups)
+                DropdownMenuItem(value: g.uuid.string, child: Text(vault.groupPath(g))),
             ],
+            onChanged: (v) => setDialog(() => target = v ?? ''),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.pop(context, vault.groupById(target)), child: const Text('Confirmar')),
+          ],
+        )),
+    );
+  }
+
+  Future<void> _bulkAction(String action, Vault vault) async {
+    final items = vault.entries.where((e) => _selected.contains(e.uuid.string)).toList();
+    if (items.isEmpty) return;
+    if (action == 'delete') {
+      if (!await _confirm('Excluir registros?', 'Serão excluídos ${items.length} registros selecionados.', 'Excluir')) return;
+      for (final e in items) { vault.remove(e); }
+    } else {
+      final target = await _chooseTarget(vault);
+      if (target == null || !mounted || _vault != vault) return;
+      if (action == 'move') {
+        vault.moveEntries(items, target);
+      } else {
+        for (final e in items) { vault.copyEntry(e, target); }
+      }
+    }
+    if (!mounted) return;
+    setState(() { _selected.clear(); _dirty = true; });
+    await _save();
+  }
+
+  Future<void> _singleTransfer(KdbxEntry entry, String action, Vault vault) async {
+    final target = await _chooseTarget(vault);
+    if (target == null || !mounted || _vault != vault) return;
+    setState(() {
+      if (action == 'move') { vault.moveEntries([entry], target); }
+      else { vault.copyEntry(entry, target); }
+      _dirty = true;
+    });
+    await _save();
+  }
+
+  Future<void> _newGroup({KdbxGroup? parent}) async {
+    final vault = _vault;
+    if (vault == null || _busy) return;
+    final c = TextEditingController();
+    final name = await showDialog<String>(context: context, builder: (context) =>
+      AlertDialog(title: const Text('Novo grupo'), content: TextField(controller: c, autofocus: true, maxLength: 100, decoration: const InputDecoration(labelText: 'Nome')),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')), FilledButton(onPressed: () => Navigator.pop(context, c.text.trim()), child: const Text('Criar'))]));
+    c.dispose();
+    if (name == null || name.isEmpty || !mounted || _vault != vault) return;
+    setState(() { final g = vault.createGroup(name, parent: parent); _filter = g.uuid.string; _search = ''; _searchController.clear(); _dirty = true; });
+    await _save();
+  }
+
+  Widget _records(Vault vault) {
+    final root = vault.database.root;
+    final selectedGroup = _filter.isEmpty ? root : vault.groupById(_filter);
+    final inGroup = selectedGroup != root;
+    final query = _search.trim().toLowerCase();
+    final childGroups = vault.childGroups(selectedGroup);
+    final direct = vault.directEntries(selectedGroup).where((e) {
+      if (_filter == '@favorites' && !Vault.isFavorite(e)) return false;
+      if (query.isEmpty) return true;
+      return ['Title', 'UserName', 'URL', 'Notes'].any((k) =>
+          Vault.field(e, k).toLowerCase().contains(query));
+    }).toList();
+    final showGroups = _filter != '@favorites' && query.isEmpty;
+    final allGroups = _filter.isEmpty ? vault.childGroups(root) : childGroups;
+    final visibleEntries = _filter == '@favorites'
+      ? vault.entries.where((e) => Vault.isFavorite(e) && (query.isEmpty || ['Title','UserName','URL','Notes'].any((k)=>Vault.field(e,k).toLowerCase().contains(query)))).toList()
+      : _filter.isEmpty
+        ? (query.isEmpty ? vault.entries.where((e) => e.parent == root).toList() : vault.entries.where((e) => ['Title','UserName','URL','Notes'].any((k)=>Vault.field(e,k).toLowerCase().contains(query))).toList())
+        : query.isEmpty
+          ? direct
+          : vault.entries.where((e) => vault.inGroup(e, selectedGroup) && ['Title','UserName','URL','Notes'].any((k)=>Vault.field(e,k).toLowerCase().contains(query))).toList();
+    return Center(
+      child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1050),
+        child: Padding(padding: const EdgeInsets.fromLTRB(16,10,16,0),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Card(child: Padding(padding: const EdgeInsets.all(14), child: Row(children: [
+              const Icon(Icons.lock_open, color: red, size: 28), const SizedBox(width: 10),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(p.basename(vault.file.path), overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold,fontSize:16)),
+                Text('${vault.entries.length} registros • ${inGroup ? vault.groupPath(selectedGroup) : 'Cofre desbloqueado'}', maxLines:1, overflow:TextOverflow.ellipsis, style: const TextStyle(color:silver,fontSize:12)),
+              ])),
+              if (_bioAvailable || _bioEnrolled) IconButton(tooltip:_bioEnrolled?'Desativar biometria':'Ativar biometria', onPressed:_busy||_dirty?null:_manageBiometrics, icon:Icon(Icons.fingerprint,color:_bioEnrolled?Colors.greenAccent:silver)),
+              IconButton(tooltip:'Exportar cópia KDBX', onPressed:_busy||_dirty?null:_export, icon:const Icon(Icons.file_download_outlined)),
+              IconButton(tooltip:'Bloquear cofre',onPressed:_busy?null:_lock,icon:const Icon(Icons.lock_outline,color:red)),
+            ]))),
+            if (_dirty) Row(children:[const Expanded(child:Text('Alterações não salvas',style:TextStyle(color:Colors.orangeAccent))),TextButton(onPressed:_busy?null:_save,child:const Text('Salvar novamente'))]),
+            if (inGroup) Padding(padding:const EdgeInsets.only(bottom:8),child:Row(children:[
+              IconButton(tooltip:'Voltar aos grupos',onPressed:()=>setState(()=>_filter=selectedGroup.parent?.uuid.string ?? ''),icon:const Icon(Icons.arrow_back)),
+              Expanded(child:Text(vault.groupPath(selectedGroup),style:const TextStyle(fontWeight:FontWeight.bold,fontSize:17),overflow:TextOverflow.ellipsis)),
+              PopupMenuButton<String>(onSelected:(v){if(v=='child')_newGroup(parent:selectedGroup);if(v=='rename')_manageGroup('rename');if(v=='delete')_manageGroup('delete');},itemBuilder:(_)=>const [
+                PopupMenuItem(value:'child',child:Text('Novo subgrupo')),
+                PopupMenuItem(value:'rename',child:Text('Renomear grupo')),
+                PopupMenuItem(value:'delete',child:Text('Excluir grupo vazio')),
+              ]),
+            ])),
+            LayoutBuilder(builder:(context,limits){
+              final search=TextField(controller:_searchController,enabled:!_busy,decoration:InputDecoration(prefixIcon:const Icon(Icons.search),hintText:inGroup?'Pesquisar neste grupo':'Pesquisar no cofre',isDense:true),onChanged:(v)=>setState(()=>_search=v));
+              final add=FilledButton.icon(onPressed:_busy?null:()=>_edit(),icon:const Icon(Icons.add),label:const Text('Novo registro'));
+              final newGroup=OutlinedButton.icon(onPressed:_busy?null:()=>_newGroup(parent:inGroup?selectedGroup:null),icon:const Icon(Icons.create_new_folder_outlined),label:const Text('Novo grupo'));
+              return limits.maxWidth<520 ? Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[search,const SizedBox(height:8),Row(children:[Expanded(child:add),const SizedBox(width:8),Expanded(child:newGroup)])])
+                : Row(children:[Expanded(child:search),const SizedBox(width:8),add,const SizedBox(width:8),newGroup]);
+            }),
+            if (_selected.isNotEmpty) Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Wrap(spacing:8,runSpacing:6, crossAxisAlignment:WrapCrossAlignment.center,children:[
+              Text('${_selected.length} selecionados'),
+              TextButton(onPressed:()=>setState(()=>_selected.clear()),child:const Text('Cancelar seleção')),
+              TextButton(onPressed:()=>setState(()=>_selected.addAll(visibleEntries.map((e)=>e.uuid.string)),),child:const Text('Selecionar todos')),
+              OutlinedButton(onPressed:_busy?null:()=>_bulkAction('move',vault),child:const Text('Mover')),
+              OutlinedButton(onPressed:_busy?null:()=>_bulkAction('copy',vault),child:const Text('Copiar')),
+              OutlinedButton(onPressed:_busy?null:()=>_bulkAction('delete',vault),child:const Text('Excluir')),
+            ])),
+            if (_selected.isEmpty) Align(alignment:Alignment.centerRight,child:TextButton(onPressed:()=>setState(()=>_selected.addAll(visibleEntries.map((e)=>e.uuid.string)),),child:const Text('Selecionar registros'))),
+            Expanded(child:ListView(padding:const EdgeInsets.only(bottom:18),children:[
+              if (showGroups) ...allGroups.map((g)=>Card(key:ValueKey(g.uuid.string),child:ListTile(leading:const Icon(Icons.folder,color:red),title:Text(g.name,style:const TextStyle(fontWeight:FontWeight.bold)),subtitle:Text('${g.entries.length} registros • ${g.groups.length} subgrupos'),trailing:PopupMenuButton<String>(onSelected:(v){
+                  final siblings=selectedGroup.groups;
+                  final idx=siblings.indexOf(g);
+                  if(v=='up'||v=='down'){setState(()=>vault.reorderGroups(selectedGroup,idx,idx+(v=='up'?-1:2)));_dirty=true;_save();}
+                  if(v=='rename'){setState(()=>_filter=g.uuid.string);_manageGroup('rename');}
+                  if(v=='child'){_newGroup(parent:g);}
+                },itemBuilder:(_)=>const [
+                  PopupMenuItem(value:'up',child:Text('Mover para cima')),
+                  PopupMenuItem(value:'down',child:Text('Mover para baixo')),
+                  PopupMenuItem(value:'rename',child:Text('Renomear')),
+                  PopupMenuItem(value:'child',child:Text('Novo subgrupo')),
+                ]),onTap:()=>setState(()=>_filter=g.uuid.string)))),
+              if (visibleEntries.isNotEmpty) ...visibleEntries.map((entry){
+                final user=Vault.field(entry,'UserName'); final url=Vault.field(entry,'URL'); final checked=_selected.contains(entry.uuid.string);
+                return Card(key:ValueKey(entry.uuid.string),child:ListTile(
+                  leading:_selected.isNotEmpty ? Checkbox(value:checked,onChanged:(v)=>setState(()=>v==true?_selected.add(entry.uuid.string):_selected.remove(entry.uuid.string))) : const CircleAvatar(backgroundColor:Color(0xFF49141C),foregroundColor:Color(0xFFFF5858),child:Icon(Icons.vpn_key_outlined)),
+                  title:Text(_title(entry),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.bold)),
+                  subtitle:Text([user,url].where((s)=>s.isNotEmpty).join(' • '),maxLines:1,overflow:TextOverflow.ellipsis),
+                  onLongPress:()=>setState(()=>_selected.add(entry.uuid.string)),
+                  onTap:()=>_selected.isNotEmpty?setState(()=>checked?_selected.remove(entry.uuid.string):_selected.add(entry.uuid.string)):_details(entry),
+                  trailing:Row(mainAxisSize:MainAxisSize.min,children:[
+                    IconButton(tooltip:Vault.isFavorite(entry)?'Remover favorito':'Favoritar',color:Vault.isFavorite(entry)?Colors.amber:silver,icon:Icon(Vault.isFavorite(entry)?Icons.star:Icons.star_border),onPressed:_busy?null:()=>_favorite(entry)),
+                    PopupMenuButton<String>(enabled:!_busy,onSelected:(v){
+                      if(v=='edit')_edit(entry); if(v=='delete')_remove(entry); if(v=='move'||v=='copy')_singleTransfer(entry,v,vault); if(v=='select')setState(()=>_selected.add(entry.uuid.string)); if(v=='history')_history(entry);
+                      if(v=='up'||v=='down'){final idx=visibleEntries.indexOf(entry);setState(()=>vault.reorderEntries(selectedGroup,idx,idx+(v=='up'?-1:2)));_dirty=true;_save();}
+                    },itemBuilder:(_)=>const [
+                      PopupMenuItem(value:'edit',child:Text('Editar')),
+                      PopupMenuItem(value:'move',child:Text('Mover para grupo')),
+                      PopupMenuItem(value:'copy',child:Text('Copiar para grupo')),
+                      PopupMenuItem(value:'select',child:Text('Selecionar')),
+                      PopupMenuItem(value:'history',child:Text('Histórico de senhas')),
+                      PopupMenuItem(value:'up',child:Text('Mover para cima')),
+                      PopupMenuItem(value:'down',child:Text('Mover para baixo')),
+                      PopupMenuItem(value:'delete',child:Text('Excluir')),
+                    ]),
+                  ]),
+                ));
+              }),
+              if (visibleEntries.isEmpty && allGroups.isEmpty) Padding(padding:const EdgeInsets.all(30),child:Center(child:Text(query.isNotEmpty?'Nenhum registro encontrado.':'Nenhum registro neste grupo.'))),
+            ])),
+          ]),
         ),
       ),
     );
@@ -1151,6 +966,17 @@ class _HomeState extends State<Home> {
     final vault = _vault;
     return Scaffold(
       appBar: AppBar(
+        leading: _vault != null && _filter.isNotEmpty && _filter != '@favorites'
+            ? IconButton(
+                tooltip: 'Voltar aos grupos',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: _busy ? null : () => setState(() {
+                  _filter = _vault!.groupById(_filter).parent?.uuid.string ?? '';
+                  _search = '';
+                  _searchController.clear();
+                }),
+              )
+            : null,
         title: const BrandTitle(),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),

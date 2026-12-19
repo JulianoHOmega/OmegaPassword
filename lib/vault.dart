@@ -146,6 +146,49 @@ class Vault {
     return names.isEmpty ? 'Sem categoria' : names.join(' › ');
   }
 
+
+  List<KdbxGroup> childGroups(KdbxGroup group) =>
+      group.groups.where((g) => g.uuid != database.recycleBin?.uuid).toList();
+
+  List<KdbxEntry> directEntries(KdbxGroup group) => group.entries.toList();
+
+  void moveEntries(Iterable<KdbxEntry> items, KdbxGroup target) {
+    for (final entry in items.toList()) {
+      if (entry.parent != target) database.move(item: entry, target: target);
+    }
+  }
+
+  KdbxEntry copyEntry(KdbxEntry source, KdbxGroup target) {
+    final copy = database.createEntry(parent: target);
+    for (final item in source.fields.entries) {
+      copy.fields[item.key] = KdbxTextField.fromText(
+        text: item.value.text,
+        protected: item.key.toLowerCase() == 'password',
+      );
+    }
+    copy.tags = [...?source.tags];
+    copy.times.touch();
+    return copy;
+  }
+
+  void reorderGroups(KdbxGroup parent, int oldIndex, int newIndex) {
+    final items = parent.groups;
+    if (oldIndex < 0 || oldIndex >= items.length) return;
+    if (newIndex > oldIndex) newIndex--;
+    if (newIndex < 0 || newIndex >= items.length) return;
+    final item = items.removeAt(oldIndex);
+    items.insert(newIndex, item);
+  }
+
+  void reorderEntries(KdbxGroup parent, int oldIndex, int newIndex) {
+    final items = parent.entries;
+    if (oldIndex < 0 || oldIndex >= items.length) return;
+    if (newIndex > oldIndex) newIndex--;
+    if (newIndex < 0 || newIndex >= items.length) return;
+    final item = items.removeAt(oldIndex);
+    items.insert(newIndex, item);
+  }
+
   KdbxGroup createGroup(String name, {KdbxGroup? parent}) =>
       database.createGroup(parent: parent ?? database.root, name: name.trim());
 
