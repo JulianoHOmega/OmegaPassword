@@ -425,6 +425,48 @@ class _HomeState extends State<Home> {
     );
   }
 
+  Future<void> _changeMasterPassword() async {
+    final vault = _vault;
+    if (vault == null || _busy || _dirty) return;
+    final request = await showDialog<MasterPasswordChangeRequest>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const ChangeMasterPasswordDialog(),
+    );
+    if (request == null || !mounted || _vault != vault) return;
+
+    await _perform(
+      'Alterando senha do cofre…',
+      () async {
+        await vault.changeMasterPassword(
+          request.currentPassword,
+          request.newPassword,
+        );
+        // A credencial biométrica armazenada corresponde à senha antiga.
+        // Removê-la evita manter uma chave que já não abre o KDBX.
+        var biometricRemoved = true;
+        if (_bioEnrolled) {
+          try {
+            await BiometricStore.disable(vault.file);
+          } catch (_) {
+            biometricRemoved = false;
+          }
+        }
+        if (mounted && _vault == vault) {
+          setState(() {
+            _dirty = false;
+            _bioEnrolled = !biometricRemoved && _bioEnrolled;
+          });
+          await _refreshBiometrics(vault);
+        }
+        _message(biometricRemoved
+            ? 'Senha do cofre alterada com sucesso.'
+            : 'Senha alterada, mas não foi possível remover a biometria antiga. Desative a biometria antes de usá-la novamente.');
+      },
+      'Não foi possível alterar a senha. Confira a senha atual e tente novamente.',
+    );
+  }
+
   Future<void> _edit([KdbxEntry? entry]) async {
     final vault = _vault;
     if (_busy || vault == null) return;
@@ -892,6 +934,7 @@ class _HomeState extends State<Home> {
                 Text('${vault.entries.length} registros • ${inGroup ? vault.groupPath(selectedGroup) : 'Cofre desbloqueado'}', maxLines:1, overflow:TextOverflow.ellipsis, style: const TextStyle(color:silver,fontSize:12)),
               ])),
               if (_bioAvailable || _bioEnrolled) IconButton(tooltip:_bioEnrolled?'Desativar biometria':'Ativar biometria', onPressed:_busy||_dirty?null:_manageBiometrics, icon:Icon(Icons.fingerprint,color:_bioEnrolled?Colors.greenAccent:silver)),
+              IconButton(tooltip:'Alterar senha do cofre', onPressed:_busy||_dirty?null:_changeMasterPassword, icon:const Icon(Icons.key_outlined)),
               IconButton(tooltip:'Exportar cópia KDBX', onPressed:_busy||_dirty?null:_export, icon:const Icon(Icons.file_download_outlined)),
               IconButton(tooltip:'Bloquear cofre',onPressed:_busy?null:_lock,icon:const Icon(Icons.lock_outline,color:red)),
             ]))),
@@ -1061,6 +1104,131 @@ class _HomeState extends State<Home> {
       ),
     );
   }
+}
+
+class MasterPasswordChangeRequest {
+  const MasterPasswordChangeRequest(this.currentPassword, this.newPassword);
+  final String currentPassword;
+  final String newPassword;
+}
+
+class ChangeMasterPasswordDialog extends StatefulWidget {
+  const ChangeMasterPasswordDialog({super.key});
+
+  @override
+  State<ChangeMasterPasswordDialog> createState() =>
+      _ChangeMasterPasswordDialogState();
+}
+
+class _ChangeMasterPasswordDialogState
+    extends State<ChangeMasterPasswordDialog> {
+  final _form = GlobalKey<FormState>();
+  final _current = TextEditingController();
+  final _newPassword = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _hidden = true;
+
+  @override
+  void dispose() {
+    _current.clear();
+    _current.dispose();
+    _newPassword.clear();
+    _newPassword.dispose();
+    _confirm.clear();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_form.currentState!.validate()) {
+      Navigator.pop(
+        context,
+        MasterPasswordChangeRequest(_current.text, _newPassword.text),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Alterar senha do cofre'),
+        content: SizedBox(
+          width: 430,
+          child: SingleChildScrollView(
+            child: Form(
+              key: _form,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    controller: _current,
+                    autofocus: true,
+                    obscureText: _hidden,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Senha atual',
+                    ),
+                    validator: (value) => (value ?? '').isEmpty
+                        ? 'Informe a senha atual.'
+                        : null,
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: _newPassword,
+                    obscureText: _hidden,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: 'Nova senha',
+                      suffixIcon: IconButton(
+                        tooltip: _hidden ? 'Mostrar senhas' : 'Ocultar senhas',
+                        onPressed: () => setState(() => _hidden = !_hidden),
+                        icon: Icon(_hidden
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined),
+                      ),
+                    ),
+                    validator: (value) => (value ?? '').length < 12
+                        ? 'Use pelo menos 12 caracteres.'
+                        : value == _current.text
+                            ? 'A nova senha deve ser diferente da atual.'
+                            : null,
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: _confirm,
+                    obscureText: _hidden,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    onFieldSubmitted: (_) => _submit(),
+                    decoration: const InputDecoration(
+                      labelText: 'Redigite a nova senha',
+                    ),
+                    validator: (value) => value != _newPassword.text
+                        ? 'As novas senhas não coincidem.'
+                        : null,
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'A senha antiga deixará de funcionar. Guarde a nova senha: não é possível recuperá-la caso seja esquecida.',
+                    style: TextStyle(color: silver, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: _submit,
+            child: const Text('Alterar senha'),
+          ),
+        ],
+      );
 }
 
 class CreateRequest {
