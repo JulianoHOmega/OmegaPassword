@@ -207,6 +207,16 @@ class Vault {
     database.move(item: group);
   }
 
+  /// Move the complete group tree to the KDBX recycle bin, including entries
+  /// and nested groups. The content can be recovered using a KDBX client.
+  void removeGroup(KdbxGroup group) {
+    if (group == database.root || !groups.contains(group)) {
+      throw const VaultException('Este grupo não pode ser excluído.');
+    }
+    database.move(item: group);
+  }
+
+
   bool inGroup(KdbxEntry entry, KdbxGroup group) {
     var parent = entry.parent;
     while (parent != null) {

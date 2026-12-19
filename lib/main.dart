@@ -604,19 +604,25 @@ class _HomeState extends State<Home> {
     final selected = vault.groupById(_filter);
     if (action == 'delete') {
       if (selected == vault.database.root) return;
-      if (selected.entries.isNotEmpty || selected.groups.isNotEmpty) {
-        _message(
-            'Mova ou exclua os registros e subgrupos antes de excluir este grupo.');
-        return;
-      }
-      if (!await _confirm(
-          'Excluir grupo vazio?', 'Excluir “${selected.name}”?', 'Excluir')) {
+      int countEntries(KdbxGroup group) => group.entries.length +
+          group.groups.fold<int>(0, (sum, child) => sum + countEntries(child));
+      int countGroups(KdbxGroup group) => group.groups.length +
+          group.groups.fold<int>(0, (sum, child) => sum + countGroups(child));
+      final entryCount = countEntries(selected);
+      final groupCount = countGroups(selected);
+      final details = entryCount == 0 && groupCount == 0
+          ? 'O grupo “${selected.name}” será excluído.'
+          : 'O grupo “${selected.name}” e todo o seu conteúdo serão enviados para a lixeira do cofre. Isso inclui $entryCount registro(s) e $groupCount subgrupo(s).';
+      if (!await _confirm('Excluir grupo e conteúdo?', '$details\n\nDeseja continuar?', 'Excluir tudo')) {
         return;
       }
       if (!mounted || _vault != vault) return;
       setState(() {
-        vault.removeEmptyGroup(selected);
+        vault.removeGroup(selected);
         _filter = '';
+        _selected.clear();
+        _searchController.clear();
+        _search = '';
         _dirty = true;
       });
       await _save();
@@ -667,43 +673,6 @@ class _HomeState extends State<Home> {
     await _save();
   }
 
-  Future<void> _history(KdbxEntry entry) async {
-    final vault = _vault;
-    if (vault == null || _busy) return;
-    final action = await showDialog<Object>(
-      context: context,
-      builder: (_) => PasswordHistoryDialog(entry: entry, onCopy: _copy),
-    );
-    if (action == null || !mounted || _vault != vault) return;
-    if (action == 'clear') {
-      if (!await _confirm(
-          'Limpar histórico?',
-          'Todas as versões anteriores deste registro serão removidas do cofre atual. Cópias antigas do arquivo não serão alteradas.',
-          'Limpar')) {
-        return;
-      }
-      if (!mounted || _vault != vault) return;
-      setState(() {
-        vault.clearHistory(entry);
-        _dirty = true;
-      });
-    } else if (action is KdbxEntry) {
-      if (!await _confirm(
-          'Restaurar senha?',
-          'A senha anterior substituirá a atual. A senha atual será mantida no histórico.',
-          'Restaurar')) {
-        return;
-      }
-      if (!mounted || _vault != vault) return;
-      setState(() {
-        vault.restorePassword(entry, action);
-        _dirty = true;
-      });
-    } else {
-      return;
-    }
-    await _save();
-  }
 
   Widget _welcome() => Center(
         child: SingleChildScrollView(
@@ -890,12 +859,12 @@ class _HomeState extends State<Home> {
             ]))),
             if (_dirty) Row(children:[const Expanded(child:Text('Alterações não salvas',style:TextStyle(color:Colors.orangeAccent))),TextButton(onPressed:_busy?null:_save,child:const Text('Salvar novamente'))]),
             if (inGroup) Padding(padding:const EdgeInsets.only(bottom:8),child:Row(children:[
-              IconButton(tooltip:'Voltar aos grupos',onPressed:()=>setState(()=>_filter=selectedGroup.parent?.uuid.string ?? ''),icon:const Icon(Icons.arrow_back)),
+              IconButton(tooltip:'Voltar aos grupos',onPressed:()=>setState(() {_filter=selectedGroup.parent?.uuid.string ?? '';_selected.clear();_searchController.clear();_search='';}),icon:const Icon(Icons.arrow_back)),
               Expanded(child:Text(vault.groupPath(selectedGroup),style:const TextStyle(fontWeight:FontWeight.bold,fontSize:17),overflow:TextOverflow.ellipsis)),
               PopupMenuButton<String>(onSelected:(v){if(v=='child')_newGroup(parent:selectedGroup);if(v=='rename')_manageGroup('rename');if(v=='delete')_manageGroup('delete');},itemBuilder:(_)=>const [
                 PopupMenuItem(value:'child',child:Text('Novo subgrupo')),
                 PopupMenuItem(value:'rename',child:Text('Renomear grupo')),
-                PopupMenuItem(value:'delete',child:Text('Excluir grupo vazio')),
+                PopupMenuItem(value:'delete',child:Text('Excluir grupo e conteúdo')),
               ]),
             ])),
             LayoutBuilder(builder:(context,limits){
@@ -915,18 +884,58 @@ class _HomeState extends State<Home> {
             ])),
             if (_selected.isEmpty) Align(alignment:Alignment.centerRight,child:TextButton(onPressed:()=>setState(()=>_selected.addAll(visibleEntries.map((e)=>e.uuid.string)),),child:const Text('Selecionar registros'))),
             Expanded(child:ListView(padding:const EdgeInsets.only(bottom:18),children:[
-              if (showGroups) ...allGroups.map((g)=>Card(key:ValueKey(g.uuid.string),child:ListTile(leading:const Icon(Icons.folder,color:red),title:Text(g.name,style:const TextStyle(fontWeight:FontWeight.bold)),subtitle:Text('${g.entries.length} registros • ${g.groups.length} subgrupos'),trailing:PopupMenuButton<String>(onSelected:(v){
-                  final siblings=selectedGroup.groups;
-                  final idx=siblings.indexOf(g);
-                  if(v=='up'||v=='down'){setState(()=>vault.reorderGroups(selectedGroup,idx,idx+(v=='up'?-1:2)));_dirty=true;_save();}
-                  if(v=='rename'){setState(()=>_filter=g.uuid.string);_manageGroup('rename');}
-                  if(v=='child'){_newGroup(parent:g);}
-                },itemBuilder:(_)=>const [
-                  PopupMenuItem(value:'up',child:Text('Mover para cima')),
-                  PopupMenuItem(value:'down',child:Text('Mover para baixo')),
-                  PopupMenuItem(value:'rename',child:Text('Renomear')),
-                  PopupMenuItem(value:'child',child:Text('Novo subgrupo')),
-                ]),onTap:()=>setState(()=>_filter=g.uuid.string)))),
+              if (showGroups)
+                ...allGroups.map((g) => Card(
+                      key: ValueKey(g.uuid.string),
+                      child: ListTile(
+                        leading: const Icon(Icons.folder, color: red),
+                        title: Text(g.name,
+                            style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text(
+                            '${g.entries.length} registros • ${g.groups.length} subgrupos'),
+                        trailing: PopupMenuButton<String>(
+                          onSelected: (v) {
+                            final siblings = selectedGroup.groups;
+                            final idx = siblings.indexOf(g);
+                            if (v == 'up' || v == 'down') {
+                              setState(() => vault.reorderGroups(
+                                  selectedGroup, idx, idx + (v == 'up' ? -1 : 2)));
+                              _dirty = true;
+                              _save();
+                            }
+                            if (v == 'rename') {
+                              setState(() {
+                                _filter = g.uuid.string;
+                                _selected.clear();
+                              });
+                              _manageGroup('rename');
+                            }
+                            if (v == 'child') _newGroup(parent: g);
+                            if (v == 'delete') {
+                              setState(() {
+                                _filter = g.uuid.string;
+                                _selected.clear();
+                              });
+                              _manageGroup('delete');
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'up', child: Text('Mover para cima')),
+                            PopupMenuItem(value: 'down', child: Text('Mover para baixo')),
+                            PopupMenuItem(value: 'rename', child: Text('Renomear')),
+                            PopupMenuItem(value: 'child', child: Text('Novo subgrupo')),
+                            PopupMenuItem(
+                                value: 'delete', child: Text('Excluir grupo e conteúdo')),
+                          ],
+                        ),
+                        onTap: () => setState(() {
+                          _filter = g.uuid.string;
+                          _selected.clear();
+                          _searchController.clear();
+                          _search = '';
+                        }),
+                      ),
+                    )),
               if (visibleEntries.isNotEmpty) ...visibleEntries.map((entry){
                 final user=Vault.field(entry,'UserName'); final url=Vault.field(entry,'URL'); final checked=_selected.contains(entry.uuid.string);
                 return Card(key:ValueKey(entry.uuid.string),child:ListTile(
@@ -938,14 +947,13 @@ class _HomeState extends State<Home> {
                   trailing:Row(mainAxisSize:MainAxisSize.min,children:[
                     IconButton(tooltip:Vault.isFavorite(entry)?'Remover favorito':'Favoritar',color:Vault.isFavorite(entry)?Colors.amber:silver,icon:Icon(Vault.isFavorite(entry)?Icons.star:Icons.star_border),onPressed:_busy?null:()=>_favorite(entry)),
                     PopupMenuButton<String>(enabled:!_busy,onSelected:(v){
-                      if(v=='edit')_edit(entry); if(v=='delete')_remove(entry); if(v=='move'||v=='copy')_singleTransfer(entry,v,vault); if(v=='select')setState(()=>_selected.add(entry.uuid.string)); if(v=='history')_history(entry);
+                      if(v=='edit')_edit(entry); if(v=='delete')_remove(entry); if(v=='move'||v=='copy')_singleTransfer(entry,v,vault); if(v=='select')setState(()=>_selected.add(entry.uuid.string));
                       if(v=='up'||v=='down'){final idx=visibleEntries.indexOf(entry);setState(()=>vault.reorderEntries(selectedGroup,idx,idx+(v=='up'?-1:2)));_dirty=true;_save();}
                     },itemBuilder:(_)=>const [
                       PopupMenuItem(value:'edit',child:Text('Editar')),
                       PopupMenuItem(value:'move',child:Text('Mover para grupo')),
                       PopupMenuItem(value:'copy',child:Text('Copiar para grupo')),
                       PopupMenuItem(value:'select',child:Text('Selecionar')),
-                      PopupMenuItem(value:'history',child:Text('Histórico de senhas')),
                       PopupMenuItem(value:'up',child:Text('Mover para cima')),
                       PopupMenuItem(value:'down',child:Text('Mover para baixo')),
                       PopupMenuItem(value:'delete',child:Text('Excluir')),
