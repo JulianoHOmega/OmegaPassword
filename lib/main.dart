@@ -903,7 +903,6 @@ class _HomeState extends State<Home> {
                 PopupMenuItem(value:'child',child:Text('Novo subgrupo')),
                 PopupMenuItem(value:'rename',child:Text('Renomear grupo')),
                 PopupMenuItem(value:'delete',child:Text('Excluir grupo e conteúdo')),
-                PopupMenuItem(value: 'history',child: Text('Histórico de senhas'),),
               ]),
             ])),
             LayoutBuilder(builder:(context,limits){
@@ -986,7 +985,7 @@ class _HomeState extends State<Home> {
                   trailing:Row(mainAxisSize:MainAxisSize.min,children:[
                     IconButton(tooltip:Vault.isFavorite(entry)?'Remover favorito':'Favoritar',color:Vault.isFavorite(entry)?Colors.amber:silver,icon:Icon(Vault.isFavorite(entry)?Icons.star:Icons.star_border),onPressed:_busy?null:()=>_favorite(entry)),
                     PopupMenuButton<String>(enabled:!_busy,onSelected:(v){
-                      if(v=='edit')_edit(entry); if(v=='delete')_remove(entry); if(v=='move'||v=='copy')_singleTransfer(entry,v,vault); if(v=='select')setState(()=>_selected.add(entry.uuid.string));
+                      if(v=='edit')_edit(entry); if(v=='delete')_remove(entry); if (v == 'history') _history(entry); if(v=='move'||v=='copy')_singleTransfer(entry,v,vault); if(v=='select')setState(()=>_selected.add(entry.uuid.string));
                       if(v=='up'||v=='down'){final idx=visibleEntries.indexOf(entry);setState(()=>vault.reorderEntries(selectedGroup,idx,idx+(v=='up'?-1:2)));_dirty=true;_save();}
                     },itemBuilder:(_)=>const [
                       PopupMenuItem(value:'edit',child:Text('Editar')),
