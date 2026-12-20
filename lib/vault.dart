@@ -304,6 +304,46 @@ class Vault {
     _lastDigest = sha256.convert(data);
   }
 
+  /// Troca a senha mestra após autenticar novamente a credencial atual.
+  /// O arquivo só é substituído depois que a nova versão KDBX foi gerada.
+  Future<void> changeMasterPassword(String currentPassword, String newPassword) async {
+    if (newPassword.length < 12) {
+      throw const VaultException('Use pelo menos 12 caracteres na nova senha.');
+    }
+    if (currentPassword == newPassword) {
+      throw const VaultException('A nova senha deve ser diferente da senha atual.');
+    }
+
+    final original = await file.readAsBytes();
+    if (sha256.convert(original) != _lastDigest) {
+      throw const VaultException(
+        'O arquivo mudou fora do OmegaPassword. Reabra o cofre antes de alterar a senha.',
+      );
+    }
+
+    // Valida a senha atual contra o arquivo persistido, mesmo que a sessão
+    // tenha sido aberta anteriormente por biometria.
+    try {
+      await Isolate.run(() async {
+        await KdbxDatabase.fromBytes(
+          data: original,
+          credentials: _credentials(currentPassword),
+        );
+      });
+    } catch (_) {
+      throw const VaultException('A senha atual está incorreta.');
+    }
+
+    final previousCredentials = database.header.credentials;
+    database.header.credentials = _credentials(newPassword);
+    try {
+      await save();
+    } catch (_) {
+      database.header.credentials = previousCredentials;
+      rethrow;
+    }
+  }
+
   /// Cria um KDBX independente contendo apenas um grupo (com seus
   /// descendentes) ou os registros selecionados. O cofre original não é alterado.
   Future<Uint8List> exportSubsetBytes({
