@@ -1068,6 +1068,7 @@ class _HomeState extends State<Home> {
                   onLongPress:()=>setState(()=>_selected.add(entry.uuid.string)),
                   onTap:()=>_selected.isNotEmpty?setState(()=>checked?_selected.remove(entry.uuid.string):_selected.add(entry.uuid.string)):_details(entry),
                   trailing:Row(mainAxisSize:MainAxisSize.min,children:[
+                    IconButton(tooltip: 'Editar registro',icon: const Icon(Icons.edit_outlined),onPressed: _busy ? null : () => _edit(entry),),
                     IconButton(tooltip:Vault.isFavorite(entry)?'Remover favorito':'Favoritar',color:Vault.isFavorite(entry)?Colors.amber:silver,icon:Icon(Vault.isFavorite(entry)?Icons.star:Icons.star_border),onPressed:_busy?null:()=>_favorite(entry)),
                     PopupMenuButton<String>(enabled:!_busy,onSelected:(v){
                       if(v=='edit')_edit(entry); if(v=='delete')_remove(entry); if (v == 'history') _history(entry); if(v=='move'||v=='copy')_singleTransfer(entry,v,vault); if(v=='select')setState(()=>_selected.add(entry.uuid.string));
