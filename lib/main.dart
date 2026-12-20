@@ -216,6 +216,9 @@ class _HomeState extends State<Home> {
   String _kdbxName(String name) =>
       name.toLowerCase().endsWith('.kdbx') ? name : '$name.kdbx';
 
+  String _safeExportName(String name) =>
+      name.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_').trim();
+
   void _unlocked(Vault vault) {
     if (!mounted) return;
     setState(() {
@@ -425,48 +428,6 @@ class _HomeState extends State<Home> {
     );
   }
 
-  Future<void> _changeMasterPassword() async {
-    final vault = _vault;
-    if (vault == null || _busy || _dirty) return;
-    final request = await showDialog<MasterPasswordChangeRequest>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const ChangeMasterPasswordDialog(),
-    );
-    if (request == null || !mounted || _vault != vault) return;
-
-    await _perform(
-      'Alterando senha do cofre…',
-      () async {
-        await vault.changeMasterPassword(
-          request.currentPassword,
-          request.newPassword,
-        );
-        // A credencial biométrica armazenada corresponde à senha antiga.
-        // Removê-la evita manter uma chave que já não abre o KDBX.
-        var biometricRemoved = true;
-        if (_bioEnrolled) {
-          try {
-            await BiometricStore.disable(vault.file);
-          } catch (_) {
-            biometricRemoved = false;
-          }
-        }
-        if (mounted && _vault == vault) {
-          setState(() {
-            _dirty = false;
-            _bioEnrolled = !biometricRemoved && _bioEnrolled;
-          });
-          await _refreshBiometrics(vault);
-        }
-        _message(biometricRemoved
-            ? 'Senha do cofre alterada com sucesso.'
-            : 'Senha alterada, mas não foi possível remover a biometria antiga. Desative a biometria antes de usá-la novamente.');
-      },
-      'Não foi possível alterar a senha. Confira a senha atual e tente novamente.',
-    );
-  }
-
   Future<void> _edit([KdbxEntry? entry]) async {
     final vault = _vault;
     if (_busy || vault == null) return;
@@ -579,6 +540,41 @@ class _HomeState extends State<Home> {
       }
       _message('Cópia KDBX exportada.');
     }, 'Não foi possível exportar o cofre.');
+  }
+
+  Future<void> _exportSubset({KdbxGroup? group, List<KdbxEntry>? entries}) async {
+    final vault = _vault;
+    if (_busy || vault == null || (group == null) == (entries == null)) return;
+    final suggested = _safeExportName(group?.name ?? (entries!.length == 1 ? _title(entries.first) : 'Registros selecionados'));
+    final details = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => ExportPasswordDialog(initialName: suggested),
+    );
+    if (details == null || !mounted || _vault != vault) return;
+    await _perform('Preparando arquivo KDBX independente…', () async {
+      final bytes = await vault.exportSubsetBytes(
+        password: details['password']!,
+        name: details['name']!,
+        group: group,
+        selectedEntries: entries,
+      );
+      final selected = await FilePicker.platform.saveFile(
+        dialogTitle: 'Exportar seleção para um novo cofre',
+        fileName: _kdbxName(_safeExportName(details['name']!)),
+        type: FileType.custom,
+        allowedExtensions: ['kdbx'],
+        bytes: Platform.isAndroid ? bytes : null,
+      );
+      if (selected == null) return;
+      if (!Platform.isAndroid) {
+        final target = File(_kdbxName(selected));
+        if (await target.exists()) {
+          throw const VaultException('Escolha outro nome para não sobrescrever um arquivo existente.');
+        }
+        await Vault.writeCopy(target, bytes);
+      }
+      _message('Novo cofre exportado. Ele possui uma senha própria e não altera o cofre original.');
+    }, 'Não foi possível exportar a seleção.');
   }
 
   Future<void> _copy(String value) async {
@@ -934,7 +930,6 @@ class _HomeState extends State<Home> {
                 Text('${vault.entries.length} registros • ${inGroup ? vault.groupPath(selectedGroup) : 'Cofre desbloqueado'}', maxLines:1, overflow:TextOverflow.ellipsis, style: const TextStyle(color:silver,fontSize:12)),
               ])),
               if (_bioAvailable || _bioEnrolled) IconButton(tooltip:_bioEnrolled?'Desativar biometria':'Ativar biometria', onPressed:_busy||_dirty?null:_manageBiometrics, icon:Icon(Icons.fingerprint,color:_bioEnrolled?Colors.greenAccent:silver)),
-              IconButton(tooltip:'Alterar senha do cofre', onPressed:_busy||_dirty?null:_changeMasterPassword, icon:const Icon(Icons.key_outlined)),
               IconButton(tooltip:'Exportar cópia KDBX', onPressed:_busy||_dirty?null:_export, icon:const Icon(Icons.file_download_outlined)),
               IconButton(tooltip:'Bloquear cofre',onPressed:_busy?null:_lock,icon:const Icon(Icons.lock_outline,color:red)),
             ]))),
@@ -942,10 +937,11 @@ class _HomeState extends State<Home> {
             if (inGroup) Padding(padding:const EdgeInsets.only(bottom:8),child:Row(children:[
               IconButton(tooltip:'Voltar aos grupos',onPressed:()=>setState(() {_filter=selectedGroup.parent?.uuid.string ?? '';_selected.clear();_searchController.clear();_search='';}),icon:const Icon(Icons.arrow_back)),
               Expanded(child:Text(vault.groupPath(selectedGroup),style:const TextStyle(fontWeight:FontWeight.bold,fontSize:17),overflow:TextOverflow.ellipsis)),
-              PopupMenuButton<String>(onSelected:(v){if(v=='child')_newGroup(parent:selectedGroup);if(v=='rename')_manageGroup('rename');if(v=='delete')_manageGroup('delete');},itemBuilder:(_)=>const [
+              PopupMenuButton<String>(onSelected:(v){if(v=='child')_newGroup(parent:selectedGroup);if(v=='rename')_manageGroup('rename');if(v=='delete')_manageGroup('delete');if(v=='export')_exportSubset(group:selectedGroup);},itemBuilder:(_)=>const [
                 PopupMenuItem(value:'child',child:Text('Novo subgrupo')),
                 PopupMenuItem(value:'rename',child:Text('Renomear grupo')),
                 PopupMenuItem(value:'delete',child:Text('Excluir grupo e conteúdo')),
+                PopupMenuItem(value:'export',child:Text('Exportar grupo para novo cofre')),
               ]),
             ])),
             LayoutBuilder(builder:(context,limits){
@@ -961,6 +957,7 @@ class _HomeState extends State<Home> {
               TextButton(onPressed:()=>setState(()=>_selected.addAll(visibleEntries.map((e)=>e.uuid.string)),),child:const Text('Selecionar todos')),
               OutlinedButton(onPressed:_busy?null:()=>_bulkAction('move',vault),child:const Text('Mover')),
               OutlinedButton(onPressed:_busy?null:()=>_bulkAction('copy',vault),child:const Text('Copiar')),
+              OutlinedButton(onPressed:_busy?null:()=>_exportSubset(entries:vault.entries.where((e)=>_selected.contains(e.uuid.string)).toList()),child:const Text('Exportar selecionados')),
               OutlinedButton(onPressed:_busy?null:()=>_bulkAction('delete',vault),child:const Text('Excluir')),
             ])),
             if (_selected.isEmpty) Align(alignment:Alignment.centerRight,child:TextButton(onPressed:()=>setState(()=>_selected.addAll(visibleEntries.map((e)=>e.uuid.string)),),child:const Text('Selecionar registros'))),
@@ -992,6 +989,7 @@ class _HomeState extends State<Home> {
                               _manageGroup('rename');
                             }
                             if (v == 'child') _newGroup(parent: g);
+                            if (v == 'export') _exportSubset(group: g);
                             if (v == 'delete') {
                               setState(() {
                                 _filter = g.uuid.string;
@@ -1005,6 +1003,7 @@ class _HomeState extends State<Home> {
                             PopupMenuItem(value: 'down', child: Text('Mover para baixo')),
                             PopupMenuItem(value: 'rename', child: Text('Renomear')),
                             PopupMenuItem(value: 'child', child: Text('Novo subgrupo')),
+                            PopupMenuItem(value: 'export', child: Text('Exportar grupo para novo cofre')),
                             PopupMenuItem(
                                 value: 'delete', child: Text('Excluir grupo e conteúdo')),
                           ],
@@ -1104,131 +1103,6 @@ class _HomeState extends State<Home> {
       ),
     );
   }
-}
-
-class MasterPasswordChangeRequest {
-  const MasterPasswordChangeRequest(this.currentPassword, this.newPassword);
-  final String currentPassword;
-  final String newPassword;
-}
-
-class ChangeMasterPasswordDialog extends StatefulWidget {
-  const ChangeMasterPasswordDialog({super.key});
-
-  @override
-  State<ChangeMasterPasswordDialog> createState() =>
-      _ChangeMasterPasswordDialogState();
-}
-
-class _ChangeMasterPasswordDialogState
-    extends State<ChangeMasterPasswordDialog> {
-  final _form = GlobalKey<FormState>();
-  final _current = TextEditingController();
-  final _newPassword = TextEditingController();
-  final _confirm = TextEditingController();
-  bool _hidden = true;
-
-  @override
-  void dispose() {
-    _current.clear();
-    _current.dispose();
-    _newPassword.clear();
-    _newPassword.dispose();
-    _confirm.clear();
-    _confirm.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    if (_form.currentState!.validate()) {
-      Navigator.pop(
-        context,
-        MasterPasswordChangeRequest(_current.text, _newPassword.text),
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Alterar senha do cofre'),
-        content: SizedBox(
-          width: 430,
-          child: SingleChildScrollView(
-            child: Form(
-              key: _form,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextFormField(
-                    controller: _current,
-                    autofocus: true,
-                    obscureText: _hidden,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    decoration: const InputDecoration(
-                      labelText: 'Senha atual',
-                    ),
-                    validator: (value) => (value ?? '').isEmpty
-                        ? 'Informe a senha atual.'
-                        : null,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _newPassword,
-                    obscureText: _hidden,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    decoration: InputDecoration(
-                      labelText: 'Nova senha',
-                      suffixIcon: IconButton(
-                        tooltip: _hidden ? 'Mostrar senhas' : 'Ocultar senhas',
-                        onPressed: () => setState(() => _hidden = !_hidden),
-                        icon: Icon(_hidden
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined),
-                      ),
-                    ),
-                    validator: (value) => (value ?? '').length < 12
-                        ? 'Use pelo menos 12 caracteres.'
-                        : value == _current.text
-                            ? 'A nova senha deve ser diferente da atual.'
-                            : null,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _confirm,
-                    obscureText: _hidden,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    onFieldSubmitted: (_) => _submit(),
-                    decoration: const InputDecoration(
-                      labelText: 'Redigite a nova senha',
-                    ),
-                    validator: (value) => value != _newPassword.text
-                        ? 'As novas senhas não coincidem.'
-                        : null,
-                  ),
-                  const SizedBox(height: 14),
-                  const Text(
-                    'A senha antiga deixará de funcionar. Guarde a nova senha: não é possível recuperá-la caso seja esquecida.',
-                    style: TextStyle(color: silver, fontSize: 13),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: _submit,
-            child: const Text('Alterar senha'),
-          ),
-        ],
-      );
 }
 
 class CreateRequest {
@@ -1738,6 +1612,72 @@ Uri? websiteUri(String value) {
     return null;
   }
   return uri;
+}
+
+class ExportPasswordDialog extends StatefulWidget {
+  const ExportPasswordDialog({super.key, required this.initialName});
+  final String initialName;
+
+  @override
+  State<ExportPasswordDialog> createState() => _ExportPasswordDialogState();
+}
+
+class _ExportPasswordDialogState extends State<ExportPasswordDialog> {
+  late final TextEditingController _name;
+  final _password = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _obscure = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _password.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _name.text.trim();
+    final password = _password.text;
+    if (name.isEmpty) return;
+    if (password.length < 12) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('A senha do novo cofre deve ter pelo menos 12 caracteres.')),
+      );
+      return;
+    }
+    if (password != _confirm.text) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('As senhas não coincidem.')),
+      );
+      return;
+    }
+    Navigator.pop(context, {'name': name, 'password': password});
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Exportar para novo cofre'),
+    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      TextField(controller: _name, autofocus: true, decoration: const InputDecoration(labelText: 'Nome do novo cofre')),
+      const SizedBox(height: 12),
+      TextField(controller: _password, obscureText: _obscure, decoration: InputDecoration(labelText: 'Nova senha (mínimo 12 caracteres)', suffixIcon: IconButton(onPressed: ()=>setState(()=>_obscure=!_obscure), icon: Icon(_obscure?Icons.visibility:Icons.visibility_off)))),
+      const SizedBox(height: 12),
+      TextField(controller: _confirm, obscureText: _obscure, decoration: const InputDecoration(labelText: 'Confirmar nova senha'), onSubmitted: (_) => _submit()),
+      const SizedBox(height: 8),
+      const Text('O arquivo exportado será independente. A senha do cofre original não será alterada.', style: TextStyle(color: silver, fontSize: 12)),
+    ])),
+    actions: [
+      TextButton(onPressed: ()=>Navigator.pop(context), child: const Text('Cancelar')),
+      FilledButton(onPressed: _submit, child: const Text('Exportar')),
+    ],
+  );
 }
 
 class PasswordHistoryDialog extends StatefulWidget {

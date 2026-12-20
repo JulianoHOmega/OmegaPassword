@@ -304,44 +304,75 @@ class Vault {
     _lastDigest = sha256.convert(data);
   }
 
-  /// Troca a senha mestra após autenticar novamente a credencial atual.
-  /// O arquivo só é substituído depois que a nova versão KDBX foi gerada.
-  Future<void> changeMasterPassword(String currentPassword, String newPassword) async {
-    if (newPassword.length < 12) {
-      throw const VaultException('Use pelo menos 12 caracteres na nova senha.');
+  /// Cria um KDBX independente contendo apenas um grupo (com seus
+  /// descendentes) ou os registros selecionados. O cofre original não é alterado.
+  Future<Uint8List> exportSubsetBytes({
+    required String password,
+    required String name,
+    KdbxGroup? group,
+    List<KdbxEntry>? selectedEntries,
+  }) async {
+    if (password.length < 12) {
+      throw const VaultException('Use pelo menos 12 caracteres na senha do arquivo exportado.');
     }
-    if (currentPassword == newPassword) {
-      throw const VaultException('A nova senha deve ser diferente da senha atual.');
-    }
-
-    final original = await file.readAsBytes();
-    if (sha256.convert(original) != _lastDigest) {
-      throw const VaultException(
-        'O arquivo mudou fora do OmegaPassword. Reabra o cofre antes de alterar a senha.',
-      );
+    if ((group == null) == (selectedEntries == null)) {
+      throw const VaultException('Selecione um grupo ou registros para exportar.');
     }
 
-    // Valida a senha atual contra o arquivo persistido, mesmo que a sessão
-    // tenha sido aberta anteriormente por biometria.
-    try {
-      await Isolate.run(() async {
-        await KdbxDatabase.fromBytes(
-          data: original,
-          credentials: _credentials(currentPassword),
+    final output = KdbxDatabase.create(
+      credentials: _credentials(password),
+      name: name,
+    );
+    output.version = (4, 1);
+    output.kdf = KdfId.argon2id;
+    output.header.kdfParameters!.addAll([
+      ('M', ParameterType.uInt64, 32 * 1024 * 1024),
+      ('I', ParameterType.uInt64, 3),
+      ('P', ParameterType.uInt32, 1),
+    ]);
+
+    final groupMap = <String, KdbxGroup>{
+      database.root.uuid.string: output.root,
+    };
+
+    KdbxGroup cloneGroup(KdbxGroup source, KdbxGroup parent) {
+      final clone = output.createGroup(parent: parent, name: source.name);
+      groupMap[source.uuid.string] = clone;
+      for (final entry in source.entries) {
+        output.importEntry(entry: entry, target: clone, other: database);
+      }
+      for (final child in source.groups) {
+        if (child.uuid != database.recycleBin?.uuid) cloneGroup(child, clone);
+      }
+      return clone;
+    }
+
+    void ensurePath(KdbxGroup? source) {
+      if (source == null || source.uuid == database.root.uuid) return;
+      ensurePath(source.parent);
+      if (!groupMap.containsKey(source.uuid.string)) {
+        final parent = groupMap[source.parent?.uuid.string] ?? output.root;
+        groupMap[source.uuid.string] = output.createGroup(parent: parent, name: source.name);
+      }
+    }
+
+
+    if (group != null) {
+      cloneGroup(group, output.root);
+    } else {
+      final unique = <String, KdbxEntry>{
+        for (final entry in selectedEntries!) entry.uuid.string: entry,
+      }.values;
+      for (final entry in unique) {
+        ensurePath(entry.parent);
+        output.importEntry(
+          entry: entry,
+          target: groupMap[entry.parent?.uuid.string] ?? output.root,
+          other: database,
         );
-      });
-    } catch (_) {
-      throw const VaultException('A senha atual está incorreta.');
+      }
     }
-
-    final previousCredentials = database.header.credentials;
-    database.header.credentials = _credentials(newPassword);
-    try {
-      await save();
-    } catch (_) {
-      database.header.credentials = previousCredentials;
-      rethrow;
-    }
+    return Uint8List.fromList(await output.save());
   }
 
   static Future<void> writeCopy(File destination, Uint8List bytes) =>
